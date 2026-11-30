@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import Icon from '../../components/Icon.jsx';
 import {
@@ -10,6 +11,8 @@ import AssetForm, { ASSET_STATUSES } from '../../components/AssetForm.jsx';
 import { configured } from '../../firebase.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { fmtDate } from '../../data/format.js';
+import { assetScanUrl } from '../../data/assetLinks.js';
+import { printAssetLabel } from '../../data/printLabel.js';
 
 const PAGE_SIZE = 10;
 
@@ -24,7 +27,9 @@ export default function Assets() {
   const [category, setCategory] = useState('');
   const [status, setStatus] = useState('');
   const [page, setPage] = useState(1);
-  const [selectedId, setSelectedId] = useState(assets[0]?.id);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedId = searchParams.get('asset');
+  const [selectedId, setSelectedId] = useState(linkedId || assets[0]?.id);
   const [checked, setChecked] = useState([]);
 
   const categories = [...new Set(assets.map((a) => a.category))];
@@ -37,7 +42,18 @@ export default function Assets() {
   useEffect(() => { if (page > pageCount) setPage(1); }, [page, pageCount]);
   const rows = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const selected = assets.find((a) => a.id === selectedId);
-  useEffect(() => { if (!selected && assets[0]) setSelectedId(assets[0].id); }, [assets.length, selected]);
+  // Opened from a scanned label: select that asset once the list has loaded.
+  useEffect(() => {
+    if (!linkedId || !assets.length) return;
+    if (assets.some((a) => a.id === linkedId)) {
+      setSelectedId(linkedId);
+      setQ(''); setCategory(''); setStatus('');
+    } else {
+      toast(`Asset ${linkedId} wasn't found.`, 'error');
+    }
+    setSearchParams({}, { replace: true });
+  }, [linkedId, assets.length]);
+  useEffect(() => { if (!selected && !linkedId && assets[0]) setSelectedId(assets[0].id); }, [assets.length, selected, linkedId]);
 
   return (
     <div className="page-inner">
@@ -123,6 +139,7 @@ export default function Assets() {
 function AssetDetail({ asset: a, onEdit }) {
   const toast = useToast();
   const [tab, setTab] = useState('overview');
+  const qrRef = useRef(null);
   const upcoming = a.upcoming || [];
   const history = a.history || [];
   const documents = a.documents || [];
@@ -181,8 +198,8 @@ function AssetDetail({ asset: a, onEdit }) {
               <div className="divider" />
               <div className="box-title" style={{ fontSize: 13.5 }}><Icon name="shieldLoc" size={18} />QR Code</div>
               <div className="qr-row">
-                <QRCodeSVG value={a.tag || a.id} size={72} level="M" />
-                <Button variant="ghost" icon="printer" onClick={() => window.print()}>Print Label</Button>
+                <span ref={qrRef}><QRCodeSVG value={assetScanUrl(a.tag || a.id)} size={72} level="M" title={`QR code for ${a.tag || a.id}`} /></span>
+                <Button variant="ghost" icon="printer" onClick={() => printAssetLabel(a.tag || a.id, qrRef.current?.querySelector('svg'))}>Print Label</Button>
               </div>
             </div>
           </div>

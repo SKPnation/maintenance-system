@@ -11,6 +11,8 @@ import ManagerQueue from './pages/manager/Queue.jsx';
 import ReviewWorkOrder from './pages/manager/ReviewWorkOrder.jsx';
 import MyTasks from './pages/technician/MyTasks.jsx';
 import Assets from './pages/shared/Assets.jsx';
+import AssetLink from './pages/shared/AssetLink.jsx';
+import { assetPagePath, takePendingAsset } from './data/assetLinks.js';
 import Notifications from './pages/shared/Notifications.jsx';
 import ComingSoon from './pages/shared/ComingSoon.jsx';
 import PriorityLevels from './pages/admin/PriorityLevels.jsx';
@@ -36,7 +38,8 @@ function HomeRedirect() {
   }
 
   if (user?.role && ROLE_HOME[user.role]) {
-    return <Navigate to={ROLE_HOME[user.role]} replace />;
+    const pendingAsset = takePendingAsset();
+    return <Navigate to={(pendingAsset && assetPagePath(user.role, pendingAsset)) || ROLE_HOME[user.role]} replace />;
   }
 
   if (authError) {
@@ -61,6 +64,7 @@ export default function App() {
       <Route path="/" element={<HomeRedirect />} />
 
       <Route path="/login" element={<SignIn />} />
+      <Route path="/a/:tag" element={<AssetLink />} />
 
       <Route path="/requester" element={<AppLayout role="requester" />}>
         <Route index element={<RequesterHome />} />

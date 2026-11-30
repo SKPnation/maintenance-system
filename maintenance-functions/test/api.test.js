@@ -441,6 +441,36 @@ const seedBuilding = () => {
   db.seed("buildings/b1/rooms/r204", {name: "Room 204", active: true});
 };
 
+test("asset tags are generated from the equipment type when left blank", async () => {
+  seedBuilding();
+  const first = await call("admin", "createAsset", assetInput({tag: ""}));
+  assert.equal(first.id, "HVAC-0001");
+  assert.equal(db.read("assets/HVAC-0001").tagSource, "generated");
+  const second = await call("admin", "createAsset", assetInput({tag: undefined}));
+  assert.equal(second.id, "HVAC-0002");
+  const plumbing = await call("admin", "createAsset", assetInput({tag: "", type: "Plumbing"}));
+  assert.equal(plumbing.id, "PLMB-0001");
+  const custom = await call("admin", "createAsset", assetInput({tag: "", type: "Elevator"}));
+  assert.equal(custom.id, "ELEV-0001");
+});
+
+test("generated tags skip numbers already taken by typed tags", async () => {
+  seedBuilding();
+  await call("admin", "createAsset", assetInput({tag: "hvac-0001"}));
+  await call("admin", "createAsset", assetInput({tag: "HVAC-0002"}));
+  assert.equal(db.read("assets/HVAC-0001").tagSource, "manual");
+  const {id} = await call("admin", "createAsset", assetInput({tag: ""}));
+  assert.equal(id, "HVAC-0003");
+  assert.equal(db.read("assetTagCounters/HVAC").next, 4);
+});
+
+test("a failed generated save doesn't use up a number", async () => {
+  seedBuilding();
+  await rejects(call("admin", "createAsset", assetInput({tag: "", buildingId: "missing"})), "invalid-argument");
+  const {id} = await call("admin", "createAsset", assetInput({tag: ""}));
+  assert.equal(id, "HVAC-0001");
+});
+
 test("admins create assets with unique tags and required fields", async () => {
   seedBuilding();
   const {id} = await call("admin", "createAsset", assetInput());

@@ -1927,22 +1927,48 @@ async function resolveAssetLocation(fields) {
   };
 }
 
+// Looks ahead this many numbers when hand-entered tags already use the next ones.
+const MAX_TAG_PROBES = 25;
+
+// Admins can type an existing tag (e.g. a barcode sticker); otherwise one is
+// generated from the equipment type, e.g. HVAC-0001, using a counter per prefix.
 async function createAsset(payload, admin) {
-  const tag = assets.normalizeTag(payload.tag);
+  const manual = typeof payload.tag === "string" && payload.tag.trim() !== "";
+  const manualTag = manual ? assets.normalizeTag(payload.tag) : "";
   const fields = assets.validateAssetFields(payload);
   const location = await resolveAssetLocation(fields);
-  const ref = db.collection("assets").doc(tag);
+  const prefix = assets.tagPrefix(fields.type);
+  const counterRef = db.collection("assetTagCounters").doc(prefix);
   const now = FieldValue.serverTimestamp();
 
-  await db.runTransaction(async (transaction) => {
-    const existing = await transaction.get(ref);
+  const tag = await db.runTransaction(async (transaction) => {
+    let chosen = manualTag;
+    let nextNumber = null;
 
-    if (existing.exists) {
-      throw new HttpsError("already-exists", `Asset tag ${tag} is already in use.`);
+    if (manual) {
+      if ((await transaction.get(db.collection("assets").doc(chosen))).exists) {
+        throw new HttpsError("already-exists", `Asset tag ${chosen} is already in use.`);
+      }
+    } else {
+      const counter = await transaction.get(counterRef);
+      let number = Number(counter.exists && counter.get("next")) || 1;
+
+      for (let probe = 0; probe < MAX_TAG_PROBES && !chosen; probe += 1, number += 1) {
+        const candidate = assets.formatTag(prefix, number);
+        if (!(await transaction.get(db.collection("assets").doc(candidate))).exists) {
+          chosen = candidate;
+          nextNumber = number + 1;
+        }
+      }
+
+      if (!chosen) {
+        throw new HttpsError("aborted", `Couldn't find a free ${prefix} tag. Enter a tag yourself.`);
+      }
     }
 
-    transaction.create(ref, {
-      tag,
+    transaction.create(db.collection("assets").doc(chosen), {
+      tag: chosen,
+      tagSource: manual ? "manual" : "generated",
       ...fields,
       ...location,
       createdBy: admin.uid,
@@ -1950,9 +1976,13 @@ async function createAsset(payload, admin) {
       createdAt: now,
       updatedAt: now,
     });
+
+    if (nextNumber) transaction.set(counterRef, {prefix, next: nextNumber, updatedAt: now});
+
+    return chosen;
   });
 
-  return {success: true, id: tag};
+  return {success: true, id: tag, tag};
 }
 
 async function updateAsset(payload, admin) {

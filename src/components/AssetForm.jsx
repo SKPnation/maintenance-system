@@ -7,6 +7,10 @@ import { db } from '../firebase.js';
 export const ASSET_STATUSES = ['Operational', 'Needs Maintenance', 'Out of Service', 'Retired'];
 const TYPES = ['HVAC', 'Electrical', 'Plumbing', 'Appliance', 'IT Equipment', 'Safety', 'Structural', 'Other'];
 
+// Mirrors tagPrefix() on the server; the number is assigned when the asset is saved.
+const TAG_PREFIXES = { HVAC: 'HVAC', Electrical: 'ELEC', Plumbing: 'PLMB', Appliance: 'APPL', 'IT Equipment': 'IT', Safety: 'SAFE', Structural: 'STRC', Other: 'ASSET' };
+const tagPrefix = (type) => TAG_PREFIXES[type] || String(type || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'ASSET';
+
 const BLANK = {
   tag: '', name: '', type: '', category: '', brand: '', model: '', serial: '',
   buildingId: '', roomId: '', locationDetail: '', status: 'Operational',
@@ -14,10 +18,10 @@ const BLANK = {
 };
 
 // Same checks as the server, so problems show before saving.
-function validate(form, isNew) {
+function validate(form, isNew, manualTag) {
   const e = {};
-  if (isNew && !form.tag.trim()) e.tag = 'Enter an asset tag.';
-  else if (isNew && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(form.tag.trim())) e.tag = 'Use letters, numbers and hyphens only (e.g. AC-204).';
+  if (isNew && manualTag && !form.tag.trim()) e.tag = 'Enter the existing tag, or let it be generated.';
+  else if (isNew && manualTag && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(form.tag.trim())) e.tag = 'Use letters, numbers and hyphens only (e.g. AC-204).';
   if (!form.name.trim()) e.name = 'Enter the asset name.';
   if (!form.type) e.type = 'Choose an equipment type.';
   if (!form.category) e.category = 'Choose a category.';
@@ -39,6 +43,7 @@ export default function AssetForm({ asset, onClose, onSaved }) {
   const [errors, setErrors] = useState({});
   const [serverError, setServerError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [manualTag, setManualTag] = useState(false);
 
   useEffect(() => {
     if (!form.buildingId) { setRooms([]); return undefined; }
@@ -53,7 +58,7 @@ export default function AssetForm({ asset, onClose, onSaved }) {
   const withCurrent = (list, value) => (value && !list.includes(value) ? [...list, value] : list);
 
   const save = async () => {
-    const e = validate(form, isNew);
+    const e = validate(form, isNew, manualTag);
     setErrors(e);
     setServerError('');
     if (Object.keys(e).length) return;
@@ -63,7 +68,7 @@ export default function AssetForm({ asset, onClose, onSaved }) {
         ...Object.fromEntries(Object.keys(BLANK).map((k) => [k, typeof form[k] === 'string' ? form[k].trim() : form[k]])),
         documents: form.documents.map((d) => ({ name: d.name.trim(), url: d.url.trim() })),
       };
-      const result = isNew ? await createAsset(payload) : await updateAsset({ ...payload, id: asset.id, tag: undefined });
+      const result = isNew ? await createAsset({ ...payload, tag: manualTag ? payload.tag : '' }) : await updateAsset({ ...payload, id: asset.id, tag: undefined });
       onSaved?.(result?.id || asset?.id);
     } catch (err) {
       setServerError(err.message || 'Could not save the asset.');
@@ -82,9 +87,28 @@ export default function AssetForm({ asset, onClose, onSaved }) {
     >
       <div className="stack gap-12" style={{ maxHeight: '70vh', overflowY: 'auto', paddingRight: 4 }}>
         <div className="form-grid-2">
-          <Field label="Asset tag" required error={errors.tag} htmlFor="as-tag" hint={isNew ? 'Unique. Letters, numbers and hyphens.' : "Tags can't be changed."}>
-            <Input id="as-tag" maxLength={32} value={form.tag} onChange={set('tag')} disabled={!isNew} invalid={!!errors.tag} style={{ textTransform: 'uppercase' }} />
-          </Field>
+          {isNew ? (
+            <Field
+              label="Asset tag"
+              required={manualTag}
+              error={errors.tag}
+              htmlFor="as-tag"
+              hint={
+                <span>
+                  {manualTag ? 'Must match the label on the equipment. Letters, numbers and hyphens. ' : 'Assigned when you save. '}
+                  <button type="button" className="link" style={{ background: 'none', border: 0, padding: 0, font: 'inherit', cursor: 'pointer' }} onClick={() => { setManualTag((m) => !m); setForm((f) => ({ ...f, tag: '' })); setErrors((e) => ({ ...e, tag: undefined })); }}>
+                    {manualTag ? 'Generate automatically' : 'Use an existing tag'}
+                  </button>
+                </span>
+              }
+            >
+              {manualTag
+                ? <Input id="as-tag" maxLength={32} placeholder="e.g. AC-204" value={form.tag} onChange={set('tag')} invalid={!!errors.tag} style={{ textTransform: 'uppercase' }} autoFocus />
+                : <Input id="as-tag" readOnly value={form.type ? `${tagPrefix(form.type)}-####` : ''} placeholder="Pick an equipment type" style={{ color: 'var(--muted, #64748b)' }} />}
+            </Field>
+          ) : (
+            <Field label="Asset tag" htmlFor="as-tag" hint="Tags can't be changed."><Input id="as-tag" value={form.tag} disabled /></Field>
+          )}
           <Field label="Name" required error={errors.name} htmlFor="as-name"><Input id="as-name" maxLength={120} value={form.name} onChange={set('name')} invalid={!!errors.name} /></Field>
           <Field label="Equipment type" required error={errors.type} htmlFor="as-type"><Select id="as-type" placeholder="Select a type" options={withCurrent(TYPES, form.type)} value={form.type} onChange={set('type')} invalid={!!errors.type} /></Field>
           <Field label="Category" required error={errors.category} htmlFor="as-cat"><Select id="as-cat" placeholder="Select a category" options={withCurrent(categoryNames, form.category)} value={form.category} onChange={set('category')} invalid={!!errors.category} /></Field>

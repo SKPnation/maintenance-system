@@ -60,6 +60,9 @@ export default function Topbar() {
                   ))}
                 </>
               )}
+              <button type="button" role="menuitem" className="menu-item" onClick={() => go(() => navigate(`/${user.role}/${['manager', 'technician'].includes(user.role) ? 'settings' : 'account'}`))}>
+                <Icon name="settings" size={18} /> Account settings
+              </button>
               <button type="button" role="menuitem" className="menu-item" onClick={() => go(() => navigate('/login'))}>
                 <Icon name="plus" size={18} /> Add another account
               </button>

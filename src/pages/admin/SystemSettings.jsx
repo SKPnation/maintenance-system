@@ -46,6 +46,7 @@ export default function SystemSettings() {
   return (
     <div className="page-inner">
       <PageHeader title="System Settings" subtitle="Organization-wide settings." />
+      <WorkOrderSettings />
       <div className="review-grid">
         <Card title="Facilities emergency contact" icon="phone">
           <div className="stack gap-12">
@@ -75,5 +76,56 @@ export default function SystemSettings() {
         </div>
       </div>
     </div>
+  );
+}
+
+// PB-33: organization-wide work order behaviour.
+function WorkOrderSettings() {
+  const { systemSettings = {}, saveSystemSettings } = useStore();
+  const toast = useToast();
+  const [form, setForm] = useState({ organizationName: '', requireChecklist: true, defaultDurationHours: '2' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setForm({
+      organizationName: systemSettings.organizationName || '',
+      requireChecklist: systemSettings.requireChecklist !== false,
+      defaultDurationHours: String(systemSettings.defaultDurationHours || 2),
+    });
+  }, [systemSettings.updatedAt?.seconds]);
+
+  const save = async () => {
+    setError('');
+    const hours = Number(form.defaultDurationHours);
+    if (!(hours >= 0.5 && hours <= 24) || hours * 2 !== Math.round(hours * 2)) { setError('Default duration must be 0.5–24 hours, in half hours.'); return; }
+    setBusy(true);
+    try {
+      await saveSystemSettings({ ...form, defaultDurationHours: hours });
+      toast('Settings saved');
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <div style={{ marginBottom: 20 }}><Card title="Work orders" icon="fileText">
+      <div className="stack gap-12">
+        <div className="form-grid-2">
+          <Field label="Organization name" htmlFor="sys-org" hint="Used on reports and exports.">
+            <Input id="sys-org" maxLength={100} value={form.organizationName} onChange={(e) => setForm((f) => ({ ...f, organizationName: e.target.value }))} />
+          </Field>
+          <Field label="Default job length (hours)" htmlFor="sys-dur" hint="Pre-filled when a manager schedules a work order.">
+            <Input id="sys-dur" type="number" min="0.5" max="24" step="0.5" value={form.defaultDurationHours} onChange={(e) => setForm((f) => ({ ...f, defaultDurationHours: e.target.value }))} />
+          </Field>
+        </div>
+        <div className="row gap-12" style={{ alignItems: 'center' }}>
+          <Toggle checked={form.requireChecklist} onChange={(value) => setForm((f) => ({ ...f, requireChecklist: value }))} label="Require checklist completion" />
+          <span style={{ fontSize: 14 }}>Technicians must finish required checklist steps before marking a work order complete</span>
+        </div>
+        {error && <div className="form-alert" role="alert">{error}</div>}
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <Button icon="save" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
+        </div>
+      </div>
+    </Card></div>
   );
 }

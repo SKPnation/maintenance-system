@@ -12,11 +12,20 @@ import {
   sendPasswordResetEmail,
   setPersistence,
   browserLocalPersistence,
-  browserSessionPersistence
+  browserSessionPersistence,
+  EmailAuthProvider,
+  getAdditionalUserInfo,
+  GoogleAuthProvider,
+  linkWithPopup,
+  reauthenticateWithCredential,
+  signInWithPopup,
+  unlink,
+  updatePassword
 } from 'firebase/auth';
 
 import {
   doc,
+  getDoc,
   onSnapshot
 } from 'firebase/firestore';
 
@@ -259,6 +268,76 @@ export function AuthProvider({ children }) {
     return credential;
   }
 
+  // PB-28: Google sign-in only opens accounts an administrator created. A Google
+  // account with no approved profile is removed again and signed out, so it
+  // never gets a role.
+  async function signInWithGoogle(remember = true) {
+    if (!configured) {
+      throw new Error('Firebase is not configured.');
+    }
+
+    const slot = auth.currentUser ? `account-${Date.now()}` : activeSlot;
+    const session = sessionFor(slot);
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+
+    await setPersistence(session.auth, remember ? browserLocalPersistence : browserSessionPersistence);
+
+    let result;
+    try {
+      result = await signInWithPopup(session.auth, provider);
+    } catch (error) {
+      if (error.code === 'auth/account-exists-with-different-credential') {
+        throw Object.assign(new Error('This email already signs in with a password. Sign in with your password, then connect Google under Settings.'), { code: error.code });
+      }
+      throw error;
+    }
+
+    const profile = await getDoc(doc(session.db, 'users', result.user.uid)).catch(() => null);
+
+    if (!profile || !profile.exists() || profile.get('active') !== true) {
+      if (getAdditionalUserInfo(result)?.isNewUser) {
+        await result.user.delete().catch(console.error);
+      }
+      await firebaseSignOut(session.auth).catch(console.error);
+      throw Object.assign(
+        new Error(profile?.exists() ? 'Your account is inactive.' : `${result.user.email} doesn't have an approved account. Ask your administrator to create one for this email.`),
+        { code: 'app/not-provisioned' }
+      );
+    }
+
+    activate(slot);
+    return result;
+  }
+
+  // PB-34: sign-in methods for the signed-in account.
+  const currentAuthUser = () => sessionFor(activeSlot).auth.currentUser;
+
+  function signInMethods() {
+    return (currentAuthUser()?.providerData || []).map((p) => p.providerId);
+  }
+
+  async function linkGoogle() {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const result = await linkWithPopup(currentAuthUser(), provider);
+    return result.user.providerData.map((p) => p.providerId);
+  }
+
+  async function unlinkGoogle() {
+    const authUser = currentAuthUser();
+    if (signInMethods().length < 2) throw new Error('Add a password first so you can still sign in.');
+    const updated = await unlink(authUser, 'google.com');
+    return updated.providerData.map((p) => p.providerId);
+  }
+
+  async function changePassword(currentPassword, newPassword) {
+    const authUser = currentAuthUser();
+    if (!authUser?.email) throw new Error('Sign in again first.');
+    await reauthenticateWithCredential(authUser, EmailAuthProvider.credential(authUser.email, currentPassword));
+    await updatePassword(authUser, newPassword);
+  }
+
   function switchAccount(slot) {
     if (slot !== activeSlot) activate(slot);
   }
@@ -297,6 +376,11 @@ export function AuthProvider({ children }) {
         accounts,
         activeSlot,
         signIn,
+        signInWithGoogle,
+        signInMethods,
+        linkGoogle,
+        unlinkGoogle,
+        changePassword,
         switchAccount,
         signOut,
         signOutAll,

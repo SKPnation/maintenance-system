@@ -12,6 +12,10 @@ import ReviewWorkOrder from './pages/manager/ReviewWorkOrder.jsx';
 import MyTasks from './pages/technician/MyTasks.jsx';
 import Assets from './pages/shared/Assets.jsx';
 import AssetLink from './pages/shared/AssetLink.jsx';
+import Parts from './pages/shared/Parts.jsx';
+import Reports from './pages/shared/Reports.jsx';
+import AccountSettings from './pages/shared/AccountSettings.jsx';
+import AuditLogs from './pages/admin/AuditLogs.jsx';
 import { assetPagePath, takePendingAsset } from './data/assetLinks.js';
 import Notifications from './pages/shared/Notifications.jsx';
 import ComingSoon from './pages/shared/ComingSoon.jsx';
@@ -73,6 +77,7 @@ export default function App() {
         <Route path="requests/:id" element={<RequestDetail />} />
         <Route path="notifications" element={<Notifications />} />
         <Route path="help" element={<Help />} />
+        <Route path="account" element={<AccountSettings />} />
       </Route>
 
       <Route path="/manager" element={<AppLayout role="manager" />}>
@@ -85,8 +90,8 @@ export default function App() {
         <Route path="work-orders" element={<WorkOrders />} />
         <Route path="calendar" element={<ManagerCalendar />} />
         <Route path="team" element={<Team />} />
-        <Route path="reports" element={soon('Reports', 'Response and resolution metrics for your category.')} />
-        <Route path="settings" element={soon('Settings', 'Profile and notification preferences.')} />
+        <Route path="reports" element={<Reports />} />
+        <Route path="settings" element={<AccountSettings />} />
       </Route>
 
       <Route path="/technician" element={<AppLayout role="technician" />}>
@@ -96,8 +101,8 @@ export default function App() {
         <Route path="notifications" element={<Notifications />} />
         <Route path="dashboard" element={soon('Dashboard', "Today's jobs, overdue work and upcoming assignments.")} />
         <Route path="calendar" element={<TechnicianCalendar />} />
-        <Route path="inventory" element={soon('Parts / Inventory', 'Record parts and materials used on work orders. Planned for a later sprint.')} />
-        <Route path="settings" element={soon('Settings', 'Profile and notification preferences.')} />
+        <Route path="inventory" element={<Parts />} />
+        <Route path="settings" element={<AccountSettings />} />
       </Route>
 
       <Route path="/admin" element={<AppLayout role="admin" />}>
@@ -106,14 +111,16 @@ export default function App() {
         <Route path="notifications" element={<Notifications />} />
         <Route path="dashboard" element={soon('Dashboard', 'System-wide activity and configuration health.')} />
         <Route path="users" element={<UsersRoles />} />
-        <Route path="reports" element={soon('Reports', 'Organization-wide maintenance reporting.')} />
+        <Route path="reports" element={<Reports />} />
+        <Route path="parts" element={<Parts />} />
+        <Route path="account" element={<AccountSettings />} />
         <Route path="categories" element={<Categories />} />
         <Route path="trades" element={<Trades />} />
         <Route path="routing-rules" element={<RoutingRules />} />
         <Route path="locations" element={<Locations />} />
         <Route path="assets" element={<Assets />} />
         <Route path="system-settings" element={<SystemSettings />} />
-        <Route path="audit-logs" element={soon('Audit Logs', 'A record of changes made in the system.')} />
+        <Route path="audit-logs" element={<AuditLogs />} />
       </Route>
 
       <Route path="*" element={<RootRedirect />} />

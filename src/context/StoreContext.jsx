@@ -200,18 +200,19 @@ export function StoreProvider({ children }) {
     categories: [],
     managers: [],
     assets: [],
-    trades: []
+    trades: [],
+    parts: []
   });
 
   // settings/routing exists once an admin has set up routing (PB-13);
   // settings/support holds the verified facilities contact (PB-35).
-  const [settings, setSettings] = useState({ routing: null, support: null });
+  const [settings, setSettings] = useState({ routing: null, support: null, system: null });
 
   const { user } = useAuth();
 
   useEffect(() => {
     if (!configured || !user) {
-      setSettings({ routing: null, support: null });
+      setSettings({ routing: null, support: null, system: null });
       return;
     }
 
@@ -227,7 +228,7 @@ export function StoreProvider({ children }) {
       }
     );
 
-    const stops = [watch('routing'), watch('support')];
+    const stops = [watch('routing'), watch('support'), watch('system')];
     return () => stops.forEach((stop) => stop());
   }, [user?.id]);
 
@@ -248,7 +249,8 @@ export function StoreProvider({ children }) {
         categories: [],
         managers: [],
         assets: [],
-        trades: []
+        trades: [],
+        parts: []
       });
 
       return;
@@ -329,7 +331,7 @@ export function StoreProvider({ children }) {
       ],
 
       ...(user.role !== 'requester'
-        ? [['assets', collection(db, 'assets')]]
+        ? [['assets', collection(db, 'assets')], ['parts', collection(db, 'parts')]]
         : []),
 
       ...(user.role === 'admin'
@@ -630,6 +632,46 @@ export function StoreProvider({ children }) {
       return api('listWorkOrderNotes', { id }).then((r) => r.notes || []);
     },
 
+    // PB-19 / PB-31: link a work order to the equipment it's for.
+    linkWorkOrderAsset(id, assetId) {
+      return api('linkWorkOrderAsset', { id, assetId });
+    },
+
+    listAssetHistory(assetId) {
+      return api('listAssetHistory', { assetId }).then((r) => r.workOrders || []);
+    },
+
+    // PB-21: manager-written checklist, completed by the technician.
+    saveChecklist(id, items) {
+      return api('saveChecklist', { id, items });
+    },
+
+    setChecklistItem(id, itemId, done) {
+      return api('setChecklistItem', { id, itemId, done });
+    },
+
+    // PB-22: parts catalog and parts used.
+    savePart(part) {
+      return api('savePart', part);
+    },
+
+    addWorkOrderPart(id, partId, quantity, note) {
+      return api('addWorkOrderPart', { id, partId, quantity: Number(quantity), note });
+    },
+
+    removeWorkOrderPart(id, entryId) {
+      return api('removeWorkOrderPart', { id, entryId });
+    },
+
+    // PB-33 / PB-34
+    saveSystemSettings(values) {
+      return api('saveSystemSettings', values);
+    },
+
+    updateMyProfile(profile) {
+      return api('updateMyProfile', profile);
+    },
+
     // -----------------------------------------------------
     // Update Request
     // -----------------------------------------------------
@@ -923,6 +965,7 @@ export function StoreProvider({ children }) {
               technicians: remote.technicians,
               buildings: remote.buildings,
               assets: remote.assets,
+              parts: [...remote.parts].sort((a, b) => String(a.name).localeCompare(String(b.name))),
               managers: remote.managers
             }
           : { managers: [] }),
@@ -936,6 +979,7 @@ export function StoreProvider({ children }) {
         managedCategories,
         routingConfigured,
         supportSettings: support,
+        systemSettings: { requireChecklist: true, defaultDurationHours: 2, organizationName: '', ...(settings.system || {}) },
         emergencyContact,
 
         priorities,

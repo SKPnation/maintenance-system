@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import Icon from '../../components/Icon.jsx';
 import { Button, Card, EmptyState, Field, Pill, PriorityPill, Select, StatCard, StatusPill, Tabs, Textarea } from '../../components/ui.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useStore } from '../../context/StoreContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { fmtDate, fmtDateTime, fmtHours, fmtLongDay, fmtServiceWindow, hourLabel, sameDay, toDate } from '../../data/format.js';
+import { AssetSelect, ChecklistPanel, PartsPanel } from '../../components/WorkOrderExtras.jsx';
+import { configured } from '../../firebase.js';
 
 const STATUS_FILTERS = ['All Statuses', 'Assigned', 'In Progress', 'Completed'];
 const EV_TONE = { 'In Progress': 'blue', Assigned: 'amber', Completed: 'green' };
@@ -189,6 +191,45 @@ export default function MyTasks() {
   );
 }
 
+const checklistCount = (wo) => {
+  const items = Array.isArray(wo.checklist) ? wo.checklist : [];
+  return items.length ? ` (${items.filter((i) => i.done).length}/${items.length})` : '';
+};
+
+// The equipment this job is for. The technician can set it on site (e.g. after scanning a label).
+function AssetLinkField({ wo }) {
+  const { linkWorkOrderAsset } = useStore();
+  const toast = useToast();
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(wo.assetId || '');
+  const [saving, setSaving] = useState(false);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      await linkWorkOrderAsset(wo.id, value);
+      toast(value ? `Linked to ${value}` : 'Asset removed');
+      setEditing(false);
+    } catch (e) { toast(e.message, 'error'); } finally { setSaving(false); }
+  };
+
+  if (editing) {
+    return (
+      <div className="stack gap-8">
+        <AssetSelect value={value} onChange={setValue} buildingId={wo.buildingId} />
+        <div className="row gap-8"><Button size="sm" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button><Button size="sm" variant="secondary" onClick={() => { setEditing(false); setValue(wo.assetId || ''); }}>Cancel</Button></div>
+      </div>
+    );
+  }
+
+  return (
+    <span className="row gap-8 wrap" style={{ alignItems: 'center' }}>
+      {wo.assetId ? <Link className="link" to={`/technician/assets?asset=${encodeURIComponent(wo.assetId)}`}>{wo.assetTag || wo.assetId}{wo.assetName ? ` · ${wo.assetName}` : ''}</Link> : <span className="muted">Not linked</span>}
+      {configured && !['Completed', 'Cancelled'].includes(wo.status) && <button type="button" className="link" style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', fontSize: 13.5 }} onClick={() => setEditing(true)}>{wo.assetId ? 'Change' : 'Link asset'}</button>}
+    </span>
+  );
+}
+
 function WorkOrderDetail({ wo, busy, onStatus }) {
   const [tab, setTab] = useState('details');
   const next = NEXT_ACTION[wo.status];
@@ -205,6 +246,8 @@ function WorkOrderDetail({ wo, busy, onStatus }) {
         variant="soft"
         tabs={[
           { key: 'details', label: 'Details' },
+          { key: 'checklist', label: `Checklist${checklistCount(wo)}` },
+          { key: 'parts', label: `Parts${wo.parts?.length ? ` (${wo.parts.length})` : ''}` },
           { key: 'notes', label: `Notes${wo.noteCount ? ` (${wo.noteCount})` : ''}` },
         ]}
         active={tab}
@@ -218,6 +261,7 @@ function WorkOrderDetail({ wo, busy, onStatus }) {
             <dt>Service time</dt><dd>{wo.scheduledAt ? fmtServiceWindow(wo.scheduledAt, wo.durationHours) : <span className="muted">Not scheduled yet</span>}</dd>
             <dt>Est. duration</dt><dd>{fmtHours(wo.durationHours)}</dd>
             <dt>Trade</dt><dd>{wo.trade || '-'}</dd>
+            <dt>Asset</dt><dd><AssetLinkField wo={wo} /></dd>
             <dt>Status updated</dt><dd>{fmtDateTime(wo.statusUpdatedAt || wo.updatedAt)}</dd>
           </dl>
           <div>
@@ -233,6 +277,8 @@ function WorkOrderDetail({ wo, busy, onStatus }) {
         </>
       )}
 
+      {tab === 'checklist' && <ChecklistPanel wo={wo} />}
+      {tab === 'parts' && <PartsPanel wo={wo} canEdit />}
       {tab === 'notes' && <NotesPanel wo={wo} />}
 
       <div className="stack gap-8" style={{ marginTop: 8 }}>

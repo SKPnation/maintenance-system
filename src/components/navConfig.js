@@ -62,6 +62,7 @@ export const NAV = {
         { label: 'Routing Rules', to: '/admin/routing-rules', icon: 'route' },
         { label: 'Locations', to: '/admin/locations', icon: 'mapPin' },
         { label: 'Assets', to: '/admin/assets', icon: 'box' },
+        { label: 'Parts', to: '/admin/parts', icon: 'inventory' },
       ] },
       { label: 'System', items: [
         { label: 'System Settings', to: '/admin/system-settings', icon: 'settings' },

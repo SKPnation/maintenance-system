@@ -29,7 +29,7 @@ export function validateScheduleForm({ serviceDate, startTime, durationHours }, 
 
 // Category Manager control for scheduling or rescheduling one work order (PB-06).
 export function ScheduleForm({ workOrder, technicianName, onSaved, onCancel }) {
-  const { scheduleWorkOrder } = useStore();
+  const { scheduleWorkOrder, systemSettings } = useStore();
   const toast = useToast();
   const rescheduling = Boolean(workOrder.scheduledAt);
   const tomorrow = localDateKey(new Date(Date.now() + 86400000));
@@ -37,7 +37,7 @@ export function ScheduleForm({ workOrder, technicianName, onSaved, onCancel }) {
   const [form, setForm] = useState({
     serviceDate: localDateKey(workOrder.scheduledAt) || tomorrow,
     startTime: localTime(workOrder.scheduledAt) || '09:00',
-    durationHours: workOrder.durationHours ? String(workOrder.durationHours) : '2',
+    durationHours: workOrder.durationHours ? String(workOrder.durationHours) : String(systemSettings?.defaultDurationHours || 2),
     reason: '',
   });
   const [errors, setErrors] = useState({});

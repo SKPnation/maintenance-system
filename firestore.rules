@@ -180,6 +180,30 @@ service cloud.firestore {
     }
 
     // -----------------------------------------
+    // PARTS CATALOG (PB-22)
+    // -----------------------------------------
+
+    match /parts/{partId} {
+
+      // Staff (not requesters) can view parts.
+      allow get, list: if isActiveUser() && !isRequester();
+
+      // Only Cloud Functions manage parts.
+      allow create, update, delete: if false;
+    }
+
+    // -----------------------------------------
+    // AUDIT LOG (PB-25)
+    // -----------------------------------------
+
+    match /auditLogs/{logId} {
+
+      // Administrators only. Entries are written by Cloud Functions and never edited.
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // -----------------------------------------
     // MAINTENANCE REQUESTS
     // -----------------------------------------
 

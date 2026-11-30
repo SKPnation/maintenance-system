@@ -643,3 +643,114 @@ test("additional trades must be active when added; existing ones may stay; used 
   await rejects(call("admin", "saveTrade", {id: tradeId("Electrician"), name: "Electrical Tech", active: true}), "failed-precondition", /can't be renamed/);
   await rejects(call("mgr", "updateUser", {uid: "tech", additionalTrades: []}), "permission-denied");
 });
+
+// ---------------- PB-19 / PB-31 assets on work orders ----------------
+
+test("work orders link to assets and the asset shows its history", async () => {
+  db.seed("assets/HVAC-0001", {tag: "HVAC-0001", name: "Rooftop unit"});
+  await call("mgr", "linkWorkOrderAsset", {id: "wo1", assetId: "hvac-0001"});
+  assert.equal(db.read("workOrders/wo1").assetName, "Rooftop unit");
+  await call("tech", "linkWorkOrderAsset", {id: "wo2", assetId: "HVAC-0001"});
+  await rejects(call("tech2", "linkWorkOrderAsset", {id: "wo1", assetId: "HVAC-0001"}), "permission-denied");
+  await rejects(call("mgr", "linkWorkOrderAsset", {id: "wo1", assetId: "NOPE-1"}), "not-found");
+
+  db.seed("workOrders/wo1/notes/n1", {kind: "completion", text: "Replaced belt", createdAt: "2026-11-02"});
+  db.store.set("workOrders/wo1", {...db.read("workOrders/wo1"), status: "Completed", completedAt: "2026-11-02"});
+  const {workOrders} = await call("tech2", "listAssetHistory", {assetId: "HVAC-0001"});
+  assert.equal(workOrders.length, 2);
+  assert.equal(workOrders.find((w) => w.id === "wo1").completionNote, "Replaced belt");
+  assert.equal(workOrders[0].technicianName, "James");
+  await rejects(call("req", "listAssetHistory", {assetId: "HVAC-0001"}), "permission-denied");
+
+  await call("mgr", "linkWorkOrderAsset", {id: "wo1", assetId: ""});
+  assert.equal(db.read("workOrders/wo1").assetId, "");
+});
+
+// ---------------- PB-21 checklist ----------------
+
+test("managers write checklists and technicians complete them before finishing", async () => {
+  await call("mgr", "saveChecklist", {id: "wo1", items: [{text: "Isolate power"}, {text: "Photo of finished work", required: false}]});
+  const [step, optional] = db.read("workOrders/wo1").checklist;
+  assert.equal(step.done, false);
+  await rejects(call("tech", "saveChecklist", {id: "wo1", items: []}), "permission-denied");
+  await rejects(call("mgrOther", "saveChecklist", {id: "wo1", items: []}), "permission-denied");
+
+  await call("tech", "updateWorkOrderStatus", {id: "wo1", status: "In Progress"});
+  await rejects(call("tech", "updateWorkOrderStatus", {id: "wo1", status: "Completed"}), "failed-precondition", /Isolate power/);
+  await rejects(call("tech2", "setChecklistItem", {id: "wo1", itemId: step.id, done: true}), "permission-denied");
+  await call("tech", "setChecklistItem", {id: "wo1", itemId: step.id, done: true});
+  assert.equal(db.read("workOrders/wo1").checklist[0].doneByName, "James");
+
+  // Editing keeps the done state of kept steps.
+  await call("mgr", "saveChecklist", {id: "wo1", items: [{id: step.id, text: "Isolate power at panel"}, {id: optional.id, text: optional.text, required: false}]});
+  assert.equal(db.read("workOrders/wo1").checklist[0].done, true);
+
+  await call("tech", "updateWorkOrderStatus", {id: "wo1", status: "Completed"});
+  await rejects(call("tech", "setChecklistItem", {id: "wo1", itemId: optional.id, done: true}), "failed-precondition");
+});
+
+test("the checklist rule can be turned off in system settings", async () => {
+  await call("mgr", "saveChecklist", {id: "wo1", items: [{text: "Isolate power"}]});
+  await call("admin", "saveSystemSettings", {requireChecklist: false, defaultDurationHours: 2});
+  await call("tech", "updateWorkOrderStatus", {id: "wo1", status: "In Progress"});
+  await call("tech", "updateWorkOrderStatus", {id: "wo1", status: "Completed"});
+  assert.equal(db.read("workOrders/wo1").status, "Completed");
+  await rejects(call("mgr", "saveSystemSettings", {defaultDurationHours: 2}), "permission-denied");
+  await rejects(call("admin", "saveSystemSettings", {defaultDurationHours: 0.2}), "invalid-argument");
+});
+
+test("approval can link an asset and add a checklist", async () => {
+  db.seed("assets/HVAC-0007", {tag: "HVAC-0007", name: "Boiler"});
+  db.seed("requests/ck1", {requesterId: "req", status: "Pending Review", routedCategory: "HVAC", priority: "Medium", ai: {trade: "HVAC Technician"}, history: []});
+  const {id} = await call("mgr", "approveRequest", {requestId: "ck1", workOrder: {title: "Fix", description: "Boiler noise", trade: "HVAC Technician", priority: "Medium", safety: false, assetId: "hvac-0007", checklist: [{text: "Check pressure"}]}});
+  const wo = db.read(`workOrders/${id}`);
+  assert.equal(wo.assetTag, "HVAC-0007");
+  assert.equal(wo.checklist[0].text, "Check pressure");
+});
+
+// ---------------- PB-22 parts ----------------
+
+test("admins keep a parts list and technicians record parts used", async () => {
+  const {id: partId} = await call("admin", "savePart", {name: "Air filter 20x25", partNumber: "AF-2025", unit: "each"});
+  await rejects(call("tech", "savePart", {name: "x"}), "permission-denied");
+  await call("tech", "addWorkOrderPart", {id: "wo1", partId, quantity: 2});
+  const [entry] = db.read("workOrders/wo1").parts;
+  assert.equal(entry.name, "Air filter 20x25");
+  assert.equal(entry.quantity, 2);
+  await rejects(call("tech", "addWorkOrderPart", {id: "wo1", partId, quantity: 0}), "invalid-argument");
+  await rejects(call("tech2", "addWorkOrderPart", {id: "wo1", partId, quantity: 1}), "permission-denied");
+
+  await call("admin", "savePart", {id: partId, name: "Air filter 20x25", active: false});
+  await rejects(call("tech", "addWorkOrderPart", {id: "wo1", partId, quantity: 1}), "failed-precondition");
+
+  await call("tech", "removeWorkOrderPart", {id: "wo1", entryId: entry.id});
+  assert.equal(db.read("workOrders/wo1").parts.length, 0);
+});
+
+// ---------------- PB-25 audit log ----------------
+
+test("successful changes are written to the audit log, reads and failures aren't", async () => {
+  await call("mgr", "saveChecklist", {id: "wo1", items: [{text: "Isolate power"}]});
+  await call("mgr", "listScheduleHistory", {id: "wo1"}).catch(() => {});
+  await rejects(call("tech2", "updateWorkOrderStatus", {id: "wo1", status: "In Progress"}), "permission-denied");
+  await call("admin", "createUser", {name: "New", email: "n@x.com", password: "secret12", role: "requester"}).catch(() => {});
+
+  const logs = [...db.store.entries()].filter(([key]) => key.startsWith("auditLogs/")).map(([, value]) => value);
+  const checklist = logs.find((log) => log.action === "saveChecklist");
+  assert.equal(checklist.actorName, "Erin");
+  assert.equal(checklist.targetId, "wo1");
+  assert.ok(!logs.some((log) => log.action === "listScheduleHistory" || log.action === "updateWorkOrderStatus"));
+  assert.ok(logs.every((log) => !("password" in log.details)));
+});
+
+// ---------------- PB-34 own profile ----------------
+
+test("users update their own profile but not their role", async () => {
+  await call("tech", "updateMyProfile", {name: "James B", phone: "+1 (713) 555-0100", role: "admin"});
+  const user = db.read("users/tech");
+  assert.equal(user.name, "James B");
+  assert.equal(user.role, "technician");
+  assert.equal(user.phone, "+1 (713) 555-0100");
+  await rejects(call("tech", "updateMyProfile", {name: "", phone: ""}), "invalid-argument");
+  await rejects(call("tech", "updateMyProfile", {name: "J", phone: "call me"}), "invalid-argument");
+});

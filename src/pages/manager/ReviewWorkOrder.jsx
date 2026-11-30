@@ -7,6 +7,7 @@ import {
 import { useStore } from '../../context/StoreContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import ReviewHistory from '../../components/ReviewHistory.jsx';
+import { AssetSelect, ChecklistEditor, cleanChecklist } from '../../components/WorkOrderExtras.jsx';
 import { isAwaitingReview, reviewChanges, reviewOutcome, withCurrent } from '../../data/review.js';
 import { fmtDateTime } from '../../data/format.js';
 import { hasTrade, tradesMatch } from '../../data/trades.js';
@@ -38,6 +39,8 @@ export default function ReviewWorkOrder() {
     description: r?.ai?.suggestedAction || '',
     notes: '',
     note: '',
+    assetId: '',
+    checklist: [],
     technicianId: technicians.find((t) => t.trade && tradesMatch(t.trade, r?.ai?.trade))?.id || technicians.find((t) => hasTrade(t, r?.ai?.trade))?.id || '',
   }));
   // Requests and technicians may arrive after this component first renders.
@@ -95,6 +98,8 @@ export default function ReviewWorkOrder() {
       safety: form.safety === 'Yes',
       technicianId: form.technicianId,
       notes: form.notes.trim(),
+      ...(form.assetId ? { assetId: form.assetId } : {}),
+      ...(cleanChecklist(form.checklist).length ? { checklist: cleanChecklist(form.checklist) } : {}),
     });
     toast(form.technicianId ? 'Work order created. Schedule it from the Calendar.' : 'Work order created. Assign a technician from Work Orders.');
     navigate('/manager/work-orders'); }catch(err){toast(err.message,'error');}
@@ -145,6 +150,17 @@ export default function ReviewWorkOrder() {
               <Field label="Work Order Title" required error={errors.title}><Input value={form.title} onChange={set('title')} invalid={!!errors.title} /></Field>
               <Field label="Work Order Description" required error={errors.description}><Input value={form.description} onChange={set('description')} invalid={!!errors.description} /></Field>
               <Field label="Internal Notes (Optional)"><Textarea rows={2} style={{ minHeight: 44 }} placeholder="Add a note about this work order..." value={form.notes} onChange={set('notes')} /></Field>
+            </fieldset>
+          </Card>
+
+          <Card title="Equipment and checklist" icon="clipboard">
+            <fieldset disabled={locked} style={{ border: 'none' }} className="stack gap-12">
+              <Field label="Asset (optional)" htmlFor="rv-asset" hint="Link the equipment so this job appears in its maintenance history.">
+                <AssetSelect id="rv-asset" value={form.assetId} onChange={(assetId) => setForm((f) => ({ ...f, assetId }))} buildingId={r.buildingId} />
+              </Field>
+              <Field label="Checklist (optional)" hint="Required steps must be ticked off before the technician can mark the job complete.">
+                <ChecklistEditor items={form.checklist} onChange={(checklist) => setForm((f) => ({ ...f, checklist }))} />
+              </Field>
             </fieldset>
           </Card>
 

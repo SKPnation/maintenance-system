@@ -7,6 +7,7 @@ import { useToast } from '../../context/ToastContext.jsx';
 import { fmtServiceWindow } from '../../data/format.js';
 import { useManagerScope } from '../../data/managerScope.js';
 import { hasTrade, technicianTrades } from '../../data/trades.js';
+import { AssetSelect, ChecklistEditor, cleanChecklist, PartsPanel } from '../../components/WorkOrderExtras.jsx';
 
 const CLOSED = ['Completed', 'Cancelled'];
 
@@ -16,11 +17,13 @@ export default function WorkOrders() {
   const toast = useToast();
   const [saving, setSaving] = useState('');
   const [scheduling, setScheduling] = useState(null);
+  const [details, setDetails] = useState(null);
   const filterState = useWorkOrderFilters(myOrders);
   const { filtered, active, clear } = filterState;
 
   const techName = (id) => technicians.find((t) => t.id === id)?.name || '';
   const selected = myOrders.find((w) => w.id === scheduling);
+  const detailOrder = myOrders.find((w) => w.id === details);
 
   async function assign(w, technicianId) {
     setSaving(w.id);
@@ -56,7 +59,7 @@ export default function WorkOrders() {
                   const closed = CLOSED.includes(w.status);
                   return (
                     <tr key={w.id}>
-                      <td style={{ maxWidth: 300 }}><div style={{ fontWeight: 600 }}>{w.title || 'Maintenance work order'}</div><div className="sub">{w.location}</div></td>
+                      <td style={{ maxWidth: 300 }}><div style={{ fontWeight: 600 }}>{w.title || 'Maintenance work order'}</div><div className="sub">{[w.location, w.assetTag && `Asset ${w.assetTag}`, w.checklist?.length && `Checklist ${w.checklist.filter((i) => i.done).length}/${w.checklist.length}`].filter(Boolean).join(' · ')}</div></td>
                       <td style={{ whiteSpace: 'nowrap' }}>{w.category || '—'}</td>
                       <td><PriorityPill priority={w.priority} size="sm" /></td>
                       <td><StatusPill status={w.status} size="sm" /></td>
@@ -64,7 +67,8 @@ export default function WorkOrders() {
                         <TechnicianSelect w={w} technicians={technicians} disabled={saving === w.id || closed} onChange={(id) => assign(w, id)} />
                       </td>
                       <td>{w.scheduledAt ? fmtServiceWindow(w.scheduledAt, w.durationHours) : <span className="muted">Not scheduled</span>}</td>
-                      <td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        <Button size="sm" variant="ghost" onClick={() => setDetails(w.id)} style={{ marginRight: 6 }}>Details</Button>
                         <Button size="sm" variant={w.scheduledAt ? 'secondary' : 'primary'} disabled={closed || !w.technicianId} title={!w.technicianId ? 'Assign a technician first' : undefined} onClick={() => setScheduling(w.id)}>
                           {w.scheduledAt ? 'Reschedule' : 'Schedule'}
                         </Button>
@@ -77,6 +81,8 @@ export default function WorkOrders() {
           </div>
         )}
       </Card>
+
+      {detailOrder && <WorkOrderDetailsModal w={detailOrder} onClose={() => setDetails(null)} />}
 
       {selected && (
         <Modal title={`${selected.scheduledAt ? 'Reschedule' : 'Schedule'}: ${selected.title}`} onClose={() => setScheduling(null)}>
@@ -110,5 +116,56 @@ function TechnicianSelect({ w, technicians, disabled, onChange }) {
       />
       {qualified.length === 0 && <span className="sub">No active {w.trade || 'matching'} technicians</span>}
     </div>
+  );
+}
+
+// PB-19 / PB-21 / PB-22: the equipment, checklist and parts for one work order.
+function WorkOrderDetailsModal({ w, onClose }) {
+  const { linkWorkOrderAsset, saveChecklist } = useStore();
+  const toast = useToast();
+  const closed = CLOSED.includes(w.status);
+  const [assetId, setAssetId] = useState(w.assetId || '');
+  const [items, setItems] = useState(() => (w.checklist || []).map((i) => ({ ...i })));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const save = async () => {
+    setError('');
+    setBusy(true);
+    try {
+      if ((assetId || '') !== (w.assetId || '')) await linkWorkOrderAsset(w.id, assetId);
+      if (!closed) await saveChecklist(w.id, cleanChecklist(items));
+      toast('Work order updated');
+      onClose();
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <Modal
+      title={w.title || 'Work order'}
+      onClose={onClose}
+      actions={<><Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button><Button onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button></>}
+    >
+      <div className="stack gap-16" style={{ maxHeight: '70vh', overflowY: 'auto', paddingRight: 4 }}>
+        <div>
+          <div className="section-title" style={{ fontSize: 14, marginBottom: 6 }}>Asset</div>
+          <AssetSelect value={assetId} onChange={setAssetId} buildingId={w.buildingId} />
+        </div>
+        <div>
+          <div className="section-title" style={{ fontSize: 14, marginBottom: 6 }}>Checklist</div>
+          {closed
+            ? ((w.checklist || []).length === 0 ? <p className="muted" style={{ fontSize: 14 }}>No checklist.</p> : (w.checklist || []).map((i) => <div key={i.id} className="note-item">{i.done ? '✓' : '○'} {i.text}{i.done && i.doneByName ? <span className="tl-meta"> · {i.doneByName}</span> : null}</div>))
+            : <>
+                <ChecklistEditor items={items} onChange={setItems} />
+                {items.some((i) => i.done) && <p className="field-hint">Steps the technician already ticked stay ticked unless you remove them.</p>}
+              </>}
+        </div>
+        <div>
+          <div className="section-title" style={{ fontSize: 14, marginBottom: 6 }}>Parts used</div>
+          <PartsPanel wo={w} canEdit={false} />
+        </div>
+        {error && <div className="form-alert" role="alert">{error}</div>}
+      </div>
+    </Modal>
   );
 }

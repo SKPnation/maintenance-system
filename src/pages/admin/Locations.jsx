@@ -8,6 +8,7 @@ const emptyRoom = {name: '', active: true};
 export default function Locations() {
   const [buildings, setBuildings] = useState([]);
   const [name, setName] = useState('');
+  const [address, setAddress] = useState('');
   const [active, setActive] = useState(true);
   const [id, setId] = useState('');
   const [selectedBuilding, setSelectedBuilding] = useState('');
@@ -51,9 +52,11 @@ export default function Locations() {
       await api('saveBuilding', {
         id: id || undefined,
         name: name.trim(),
+        address: address.trim(),
         active
       });
       setName('');
+      setAddress('');
       setId('');
       setActive(true);
     } catch (err) {
@@ -151,6 +154,15 @@ export default function Locations() {
             style={fieldStyle}
           />
 
+          <input
+            placeholder="Street address (for View on Map)"
+            aria-label="Street address"
+            maxLength={200}
+            value={address}
+            onChange={e => setAddress(e.target.value)}
+            style={{...fieldStyle, minWidth: 280, flex: 1}}
+          />
+
           <label>
             <input
               type="checkbox"
@@ -168,6 +180,7 @@ export default function Locations() {
             <button type="button" className="btn" onClick={() => {
               setId('');
               setName('');
+              setAddress('');
               setActive(true);
             }}>
               Cancel
@@ -190,6 +203,7 @@ export default function Locations() {
               <strong>{building.name}</strong>
               {' - '}
               {building.active ? 'Active' : 'Inactive'}
+              {building.address && <div style={{fontSize: 13, color: '#64748b', marginTop: 2}}>{building.address}</div>}
             </span>
 
             <div style={{display: 'flex', gap: 8}}>
@@ -204,6 +218,7 @@ export default function Locations() {
               <button className="btn" onClick={() => {
                 setId(building.id);
                 setName(building.name);
+                setAddress(building.address || "");
                 setActive(building.active);
               }}>
                 Edit

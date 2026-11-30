@@ -15,6 +15,7 @@ const priorities = require("./priorities");
 const routing = require("./routing");
 const assets = require("./assets");
 const tradeRules = require("./trades");
+const extras = require("./extras");
 
 initializeApp();
 
@@ -312,6 +313,8 @@ async function createUser(payload) {
       password,
       displayName: name,
       disabled: false,
+      // Admin-provisioned address; lets Google sign-in link to this account (PB-28).
+      emailVerified: true,
     });
   } catch (error) {
     if (error.code === "auth/email-already-exists") {
@@ -478,10 +481,13 @@ async function updateUser(payload, callerUid) {
 async function saveBuilding(payload) {
   const name = nonemptyString(payload.name, "building name");
   const active = validateBoolean(payload.active, "active");
+  // Optional street address for View on Map (PB-31).
+  const address = optionalString(payload.address, "address", 200);
 
   const data = {
     name,
     active,
+    address,
     updatedAt: FieldValue.serverTimestamp(),
   };
 
@@ -921,6 +927,9 @@ async function approveManagerRequest(payload, request) {
 
   // Scheduling is a separate, conflict-checked step (PB-06).
   const notes = optionalString(input.notes, "notes", 2000);
+  const assetId = optionalString(input.assetId, "asset", 64).toUpperCase();
+  const checklist = input.checklist === undefined ? [] : extras.validateChecklist(input.checklist);
+  const assetRef = assetId ? db.collection("assets").doc(assetId) : null;
 
   const requestRef = db.collection("requests").doc(requestId);
   const workOrderRef = db.collection("workOrders").doc();
@@ -936,9 +945,14 @@ async function approveManagerRequest(payload, request) {
     const technicianSnapshot = technicianRef ?
             await transaction.get(technicianRef) :
             null;
+    const assetSnapshot = assetRef ? await transaction.get(assetRef) : null;
 
     if (!requestSnapshot.exists) {
       throw new HttpsError("not-found", "Request not found.");
+    }
+
+    if (assetSnapshot && !assetSnapshot.exists) {
+      throw new HttpsError("not-found", `Asset ${assetId} wasn't found.`);
     }
 
     const original = requestSnapshot.data();
@@ -1007,8 +1021,9 @@ async function approveManagerRequest(payload, request) {
                 }] :
                 [],
 
-      checklist: [],
+      checklist,
       parts: [],
+      ...(assetSnapshot ? {assetId, assetTag: assetSnapshot.get("tag") || assetId, assetName: assetSnapshot.get("name") || ""} : {}),
 
       createdBy: manager.uid,
       createdAt: now,
@@ -1313,6 +1328,19 @@ async function updateWorkOrderStatus(payload, request) {
 
     const requestRef = workOrder.requestId ? db.collection("requests").doc(workOrder.requestId) : null;
     const requestSnapshot = requestRef ? await transaction.get(requestRef) : null;
+
+    // PB-21: required checklist steps must be done first (System Settings can turn this off).
+    if (next === "Completed") {
+      const system = await transaction.get(db.collection("settings").doc("system"));
+      const missing = extras.incompleteRequiredSteps(workOrder.checklist);
+
+      if (missing.length && !(system.exists && system.get("requireChecklist") === false)) {
+        throw new HttpsError(
+            "failed-precondition",
+            `Finish the required checklist steps first: ${missing.map((item) => item.text).join("; ")}.`,
+        );
+      }
+    }
 
     const now = FieldValue.serverTimestamp();
     const updates = {
@@ -2044,9 +2072,433 @@ async function saveSupportSettings(payload, admin) {
   return {success: true};
 }
 
+
+// ============================================================
+// ASSETS ON WORK ORDERS (PB-19, PB-31)
+// ============================================================
+
+const CLOSED_STATUSES = ["Completed", "Cancelled"];
+
+// Managers who own the work order, administrators, and the assigned technician.
+function canWorkOn(user, workOrder) {
+  return user.role === "admin" ||
+    (user.role === "manager" && managesWorkOrder(workOrder, user)) ||
+    (user.role === "technician" && workOrder.technicianId === user.uid);
+}
+
+async function linkWorkOrderAsset(payload, request) {
+  const user = await getActiveUser(request);
+  const id = nonemptyString(payload.id, "work order ID", 128);
+  const assetId = optionalString(payload.assetId, "asset", 64).toUpperCase();
+  const ref = db.collection("workOrders").doc(id);
+  const assetRef = assetId ? db.collection("assets").doc(assetId) : null;
+
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    const asset = assetRef ? await transaction.get(assetRef) : null;
+
+    if (!snapshot.exists) throw new HttpsError("not-found", "Work order not found.");
+    if (!canWorkOn(user, snapshot.data())) throw new HttpsError("permission-denied", "You do not have access to this work order.");
+    if (asset && !asset.exists) throw new HttpsError("not-found", `Asset ${assetId} wasn't found.`);
+
+    transaction.update(ref, {
+      assetId: assetId || "",
+      assetTag: asset ? asset.get("tag") || assetId : "",
+      assetName: asset ? asset.get("name") || "" : "",
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  });
+
+  return {success: true, id, assetId};
+}
+
+// Work done on an asset, for anyone allowed to view assets (not requesters).
+async function listAssetHistory(payload, request) {
+  const user = await getActiveUser(request);
+
+  if (user.role === "requester") {
+    throw new HttpsError("permission-denied", "Requesters can't view asset records.");
+  }
+
+  const assetId = nonemptyString(payload.assetId, "asset", 64).toUpperCase();
+  const orders = await db.collection("workOrders").where("assetId", "==", assetId).get();
+  const technicianIds = [...new Set(orders.docs.map((doc) => doc.get("technicianId")).filter(Boolean))];
+  const technicians = new Map();
+
+  await Promise.all(technicianIds.map(async (uid) => {
+    const snapshot = await db.collection("users").doc(uid).get();
+    if (snapshot.exists) technicians.set(uid, snapshot.get("name") || "");
+  }));
+
+  const rows = await Promise.all(orders.docs.map(async (doc) => {
+    const w = doc.data();
+    let completionNote = "";
+
+    if (w.status === "Completed") {
+      const notes = await doc.ref.collection("notes").where("kind", "==", "completion").get();
+      const latest = notes.docs.map((n) => n.data()).sort((a, b) => String(toIso(b.createdAt)).localeCompare(String(toIso(a.createdAt))))[0];
+      completionNote = latest ? latest.text : "";
+    }
+
+    return {
+      id: doc.id,
+      title: w.title || "Maintenance work order",
+      description: w.description || "",
+      status: w.status || "",
+      priority: w.priority || "",
+      trade: w.trade || "",
+      technicianName: technicians.get(w.technicianId) || "",
+      createdAt: toIso(w.createdAt),
+      scheduledAt: toIso(w.scheduledAt),
+      durationHours: w.durationHours || null,
+      completedAt: toIso(w.completedAt),
+      parts: Array.isArray(w.parts) ? w.parts.map((part) => ({name: part.name, partNumber: part.partNumber || "", quantity: part.quantity, unit: part.unit || "each"})) : [],
+      completionNote,
+    };
+  }));
+
+  rows.sort((a, b) => String(b.completedAt || b.scheduledAt || b.createdAt || "").localeCompare(String(a.completedAt || a.scheduledAt || a.createdAt || "")));
+
+  return {workOrders: rows.slice(0, 100)};
+}
+
+// ============================================================
+// CHECKLISTS (PB-21)
+// ============================================================
+
+async function saveChecklist(payload, request) {
+  const user = await getActiveUser(request);
+  const id = nonemptyString(payload.id, "work order ID", 128);
+  const ref = db.collection("workOrders").doc(id);
+
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists) throw new HttpsError("not-found", "Work order not found.");
+    const workOrder = snapshot.data();
+
+    const allowed = user.role === "admin" || (user.role === "manager" && managesWorkOrder(workOrder, user));
+    if (!allowed) throw new HttpsError("permission-denied", "Only the category manager or an administrator can edit the checklist.");
+    if (CLOSED_STATUSES.includes(workOrder.status)) throw new HttpsError("failed-precondition", `This work order is ${workOrder.status.toLowerCase()}.`);
+
+    transaction.update(ref, {
+      checklist: extras.validateChecklist(payload.items, workOrder.checklist),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  });
+
+  return {success: true, id};
+}
+
+async function setChecklistItem(payload, request) {
+  const technician = await requireTechnician(request);
+  const id = nonemptyString(payload.id, "work order ID", 128);
+  const itemId = nonemptyString(payload.itemId, "checklist step", 40);
+  const done = validateBoolean(payload.done, "done");
+  const ref = db.collection("workOrders").doc(id);
+
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists) throw new HttpsError("not-found", "Work order not found.");
+    const workOrder = snapshot.data();
+
+    if (workOrder.technicianId !== technician.uid) throw new HttpsError("permission-denied", "This work order is not assigned to you.");
+    if (CLOSED_STATUSES.includes(workOrder.status)) throw new HttpsError("failed-precondition", `This work order is ${workOrder.status.toLowerCase()}.`);
+
+    const checklist = Array.isArray(workOrder.checklist) ? workOrder.checklist : [];
+    if (!checklist.some((item) => item.id === itemId)) throw new HttpsError("not-found", "Checklist step not found.");
+
+    transaction.update(ref, {
+      checklist: checklist.map((item) => item.id !== itemId ? item : {
+        ...item,
+        done,
+        doneBy: done ? technician.uid : "",
+        doneByName: done ? technician.name || "" : "",
+        doneAt: done ? new Date().toISOString() : null,
+      }),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  });
+
+  return {success: true, id, itemId, done};
+}
+
+// ============================================================
+// PARTS (PB-22)
+// ============================================================
+
+async function savePart(payload, admin) {
+  const part = extras.validatePart(payload);
+  const now = FieldValue.serverTimestamp();
+
+  if (payload.id) {
+    const id = nonemptyString(payload.id, "part ID", 128);
+    const ref = db.collection("parts").doc(id);
+    if (!(await ref.get()).exists) throw new HttpsError("not-found", "Part not found.");
+    await ref.update({...part, updatedBy: admin.uid, updatedAt: now});
+    return {success: true, id};
+  }
+
+  const ref = await db.collection("parts").add({...part, createdBy: admin.uid, updatedBy: admin.uid, createdAt: now, updatedAt: now});
+  return {success: true, id: ref.id};
+}
+
+async function addWorkOrderPart(payload, request) {
+  const technician = await requireTechnician(request);
+  const id = nonemptyString(payload.id, "work order ID", 128);
+  const partId = nonemptyString(payload.partId, "part", 128);
+  const quantity = extras.validateQuantity(payload.quantity);
+  const note = optionalString(payload.note, "note", 200);
+  const ref = db.collection("workOrders").doc(id);
+  const partRef = db.collection("parts").doc(partId);
+  const entryId = Math.random().toString(36).slice(2, 10);
+
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    const part = await transaction.get(partRef);
+
+    if (!snapshot.exists) throw new HttpsError("not-found", "Work order not found.");
+    const workOrder = snapshot.data();
+    if (workOrder.technicianId !== technician.uid) throw new HttpsError("permission-denied", "This work order is not assigned to you.");
+    if (workOrder.status === "Cancelled") throw new HttpsError("failed-precondition", "This work order is cancelled.");
+    if (!part.exists || part.get("active") === false) throw new HttpsError("failed-precondition", "Choose an active part.");
+
+    const parts = Array.isArray(workOrder.parts) ? workOrder.parts : [];
+    if (parts.length >= extras.MAX_PARTS_PER_ORDER) throw new HttpsError("failed-precondition", `A work order can list up to ${extras.MAX_PARTS_PER_ORDER} parts.`);
+
+    transaction.update(ref, {
+      parts: [...parts, {
+        id: entryId,
+        partId,
+        name: part.get("name"),
+        partNumber: part.get("partNumber") || "",
+        unit: part.get("unit") || "each",
+        quantity,
+        note,
+        by: technician.uid,
+        byName: technician.name || "",
+        at: new Date().toISOString(),
+      }],
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  });
+
+  return {success: true, id, entryId};
+}
+
+async function removeWorkOrderPart(payload, request) {
+  const technician = await requireTechnician(request);
+  const id = nonemptyString(payload.id, "work order ID", 128);
+  const entryId = nonemptyString(payload.entryId, "part entry", 40);
+  const ref = db.collection("workOrders").doc(id);
+
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists) throw new HttpsError("not-found", "Work order not found.");
+    const workOrder = snapshot.data();
+    if (workOrder.technicianId !== technician.uid) throw new HttpsError("permission-denied", "This work order is not assigned to you.");
+    if (CLOSED_STATUSES.includes(workOrder.status)) throw new HttpsError("failed-precondition", `Parts can't be removed once the work order is ${workOrder.status.toLowerCase()}.`);
+
+    const parts = Array.isArray(workOrder.parts) ? workOrder.parts : [];
+    if (!parts.some((part) => part.id === entryId)) throw new HttpsError("not-found", "That part entry wasn't found.");
+
+    transaction.update(ref, {parts: parts.filter((part) => part.id !== entryId), updatedAt: FieldValue.serverTimestamp()});
+  });
+
+  return {success: true, id, entryId};
+}
+
+// ============================================================
+// SYSTEM SETTINGS (PB-33) AND OWN ACCOUNT (PB-34)
+// ============================================================
+
+async function saveSystemSettings(payload, admin) {
+  const values = extras.validateSystemSettings(payload);
+  await db.collection("settings").doc("system").set({...values, updatedBy: admin.uid, updatedAt: FieldValue.serverTimestamp()});
+  return {success: true};
+}
+
+// Users edit their own name, phone and notification preferences. Role,
+// category, trade and active state stay with administrators.
+async function updateMyProfile(payload, request) {
+  const user = await getActiveUser(request);
+  const profile = extras.validateProfile(payload);
+
+  await db.collection("users").doc(user.uid).update({...profile, updatedAt: FieldValue.serverTimestamp()});
+
+  try {
+    await adminAuth.updateUser(user.uid, {displayName: profile.name});
+  } catch (error) {
+    console.warn("Could not update the Auth display name:", error.message);
+  }
+
+  return {success: true};
+}
+
+// ============================================================
+// AUDIT LOG (PB-25)
+// ============================================================
+
+async function writeAuditLog(action, payload, result, request) {
+  try {
+    const uid = request.auth.uid;
+    const actor = await db.collection("users").doc(uid).get();
+    const target = extras.auditTarget(action, payload, result);
+
+    await db.collection("auditLogs").add({
+      action,
+      label: extras.AUDIT_LABELS[action],
+      actorId: uid,
+      actorName: (actor.exists && actor.get("name")) || "",
+      actorRole: (actor.exists && actor.get("role")) || "",
+      targetType: target.type,
+      targetId: target.type === "user" && !target.id ? uid : target.id,
+      ...(target.requestId ? {requestId: target.requestId} : {}),
+      details: extras.auditDetails(payload),
+      at: FieldValue.serverTimestamp(),
+    });
+  } catch (error) {
+    // The change itself succeeded; a missing log line shouldn't undo it.
+    console.error(`Audit log failed for ${action}:`, error);
+  }
+}
+
 // ============================================================
 // MAIN FIREBASE CALLABLE API
 // ============================================================
+
+async function dispatch(action, payload, request) {
+  switch (action) {
+    // Administrator actions
+    case "createUser":
+      await requireAdmin(request);
+      return await createUser(payload);
+
+    case "updateUser":
+      await requireAdmin(request);
+      return await updateUser(payload, request.auth.uid);
+
+    case "saveBuilding":
+      await requireAdmin(request);
+      return await saveBuilding(payload);
+
+    case "deleteBuilding":
+      await requireAdmin(request);
+      return await deleteBuilding(payload);
+
+    case "saveRoom":
+      await requireAdmin(request);
+      return await saveRoom(payload);
+
+    case "deleteRoom":
+      await requireAdmin(request);
+      return await deleteRoom(payload);
+
+    case "importPriorityLevels":
+      await requireAdmin(request);
+      return await importPriorityLevels(payload);
+
+    case "savePriorityLevel":
+      await requireAdmin(request);
+      return await savePriorityLevel(payload);
+
+    case "deletePriorityLevel":
+      await requireAdmin(request);
+      return await deletePriorityLevel(payload);
+
+    case "importTrades":
+      await requireAdmin(request);
+      return await importTrades(payload);
+
+    case "saveTrade":
+      await requireAdmin(request);
+      return await saveTrade(payload);
+
+    case "importRouting":
+      return await importRouting(payload, await requireAdmin(request));
+
+    case "saveCategory":
+      await requireAdmin(request);
+      return await saveCategory(payload);
+
+    case "createAsset":
+      return await createAsset(payload, await requireAdmin(request));
+
+    case "updateAsset":
+      return await updateAsset(payload, await requireAdmin(request));
+
+    case "saveSupportSettings":
+      return await saveSupportSettings(payload, await requireAdmin(request));
+
+    case "listReviewHistory":
+      return await listReviewHistory(payload, request);
+
+      // Requester actions
+    case "submitRequest":
+      return await submitRequest(payload, request);
+
+      // Manager actions
+    case "updateRequest":
+      return await updateManagerRequest(payload, request);
+
+    case "rejectRequest":
+      return await rejectManagerRequest(payload, request);
+
+    case "approveRequest":
+      return await approveManagerRequest(payload, request);
+
+    case "assignTechnician":
+      return await assignTechnician(payload, request);
+
+    case "scheduleWorkOrder":
+      return await scheduleWorkOrder(payload, request);
+
+    case "listScheduleHistory":
+      return await listScheduleHistory(payload, request);
+
+      // Technician actions
+    case "updateWorkOrderStatus":
+      return await updateWorkOrderStatus(payload, request);
+
+    case "addWorkOrderNote":
+      return await addWorkOrderNote(payload, request);
+
+    case "listWorkOrderNotes":
+      return await listWorkOrderNotes(payload, request);
+
+    case "saveSystemSettings":
+      return await saveSystemSettings(payload, await requireAdmin(request));
+
+    case "savePart":
+      return await savePart(payload, await requireAdmin(request));
+
+    case "linkWorkOrderAsset":
+      return await linkWorkOrderAsset(payload, request);
+
+    case "listAssetHistory":
+      return await listAssetHistory(payload, request);
+
+    case "saveChecklist":
+      return await saveChecklist(payload, request);
+
+    case "setChecklistItem":
+      return await setChecklistItem(payload, request);
+
+    case "addWorkOrderPart":
+      return await addWorkOrderPart(payload, request);
+
+    case "removeWorkOrderPart":
+      return await removeWorkOrderPart(payload, request);
+
+    case "updateMyProfile":
+      return await updateMyProfile(payload, request);
+
+    default:
+      throw new HttpsError(
+          "unimplemented",
+          `Unsupported action: ${String(action)}`,
+      );
+  }
+}
 
 exports.maintenanceApi = onCall(
     {
@@ -2065,111 +2517,14 @@ exports.maintenanceApi = onCall(
       const data = request.data || {};
       const action = data.action;
       const payload = data.payload || {};
+      const result = await dispatch(action, payload, request);
 
-      switch (action) {
-        // Administrator actions
-        case "createUser":
-          await requireAdmin(request);
-          return await createUser(payload);
-
-        case "updateUser":
-          await requireAdmin(request);
-          return await updateUser(payload, request.auth.uid);
-
-        case "saveBuilding":
-          await requireAdmin(request);
-          return await saveBuilding(payload);
-
-        case "deleteBuilding":
-          await requireAdmin(request);
-          return await deleteBuilding(payload);
-
-        case "saveRoom":
-          await requireAdmin(request);
-          return await saveRoom(payload);
-
-        case "deleteRoom":
-          await requireAdmin(request);
-          return await deleteRoom(payload);
-
-        case "importPriorityLevels":
-          await requireAdmin(request);
-          return await importPriorityLevels(payload);
-
-        case "savePriorityLevel":
-          await requireAdmin(request);
-          return await savePriorityLevel(payload);
-
-        case "deletePriorityLevel":
-          await requireAdmin(request);
-          return await deletePriorityLevel(payload);
-
-        case "importTrades":
-          await requireAdmin(request);
-          return await importTrades(payload);
-
-        case "saveTrade":
-          await requireAdmin(request);
-          return await saveTrade(payload);
-
-        case "importRouting":
-          return await importRouting(payload, await requireAdmin(request));
-
-        case "saveCategory":
-          await requireAdmin(request);
-          return await saveCategory(payload);
-
-        case "createAsset":
-          return await createAsset(payload, await requireAdmin(request));
-
-        case "updateAsset":
-          return await updateAsset(payload, await requireAdmin(request));
-
-        case "saveSupportSettings":
-          return await saveSupportSettings(payload, await requireAdmin(request));
-
-        case "listReviewHistory":
-          return await listReviewHistory(payload, request);
-
-          // Requester actions
-        case "submitRequest":
-          return await submitRequest(payload, request);
-
-          // Manager actions
-        case "updateRequest":
-          return await updateManagerRequest(payload, request);
-
-        case "rejectRequest":
-          return await rejectManagerRequest(payload, request);
-
-        case "approveRequest":
-          return await approveManagerRequest(payload, request);
-
-        case "assignTechnician":
-          return await assignTechnician(payload, request);
-
-        case "scheduleWorkOrder":
-          return await scheduleWorkOrder(payload, request);
-
-        case "listScheduleHistory":
-          return await listScheduleHistory(payload, request);
-
-          // Technician actions
-        case "updateWorkOrderStatus":
-          return await updateWorkOrderStatus(payload, request);
-
-        case "addWorkOrderNote":
-          return await addWorkOrderNote(payload, request);
-
-        case "listWorkOrderNotes":
-          return await listWorkOrderNotes(payload, request);
-
-        default:
-          throw new HttpsError(
-              "unimplemented",
-              `Unsupported action: ${String(action)}`,
-          );
+      // PB-25: record successful changes (reads aren't logged).
+      if (Object.hasOwn(extras.AUDIT_LABELS, action)) {
+        await writeAuditLog(action, payload, result, request);
       }
+
+      return result;
     },
 );
 

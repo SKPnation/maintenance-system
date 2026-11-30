@@ -10,7 +10,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import AssetForm, { ASSET_STATUSES } from '../../components/AssetForm.jsx';
 import { configured } from '../../firebase.js';
 import { useToast } from '../../context/ToastContext.jsx';
-import { fmtDate } from '../../data/format.js';
+import { fmtDate, fmtServiceWindow } from '../../data/format.js';
 import { assetScanUrl } from '../../data/assetLinks.js';
 import { printAssetLabel } from '../../data/printLabel.js';
 
@@ -136,13 +136,55 @@ export default function Assets() {
   );
 }
 
+// Google Maps search for the building's street address (PB-31).
+const mapsUrl = (address) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
+
+// PB-19: work orders linked to this asset, from the server (or demo data).
+function useAssetHistory(asset) {
+  const { listAssetHistory } = useStore();
+  const [rows, setRows] = useState(configured ? null : (asset.history || []).map((h) => ({ id: h.id, title: h.desc, status: h.status, createdAt: h.date, completedAt: h.status === 'Completed' ? h.date : null, parts: [] })));
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!configured) return undefined;
+    let live = true;
+    setRows(null);
+    setError('');
+    listAssetHistory(asset.id).then((r) => { if (live) setRows(r); }).catch((e) => { if (live) { setRows([]); setError(e.message); } });
+    return () => { live = false; };
+  }, [asset.id]);
+
+  return { rows, error };
+}
+
+const woDate = (w) => w.completedAt || w.scheduledAt || w.createdAt;
+
+function WorkOrderRow({ w, bordered }) {
+  return (
+    <div className="rwo" style={bordered ? { padding: '10px 0', borderTop: '1px solid var(--line)' } : undefined}>
+      <div style={{ minWidth: 0 }}>
+        <div><span className="rwo-id">{w.title}</span><span className="rwo-date">{fmtDate(woDate(w))}</span></div>
+        <div className="rwo-desc">{[w.trade, w.technicianName && `Technician: ${w.technicianName}`].filter(Boolean).join(' · ') || w.description}</div>
+      </div>
+      <StatusPill status={w.status} size="sm" />
+    </div>
+  );
+}
+
 function AssetDetail({ asset: a, onEdit }) {
-  const toast = useToast();
+  const { buildings = [] } = useStore();
   const [tab, setTab] = useState('overview');
   const qrRef = useRef(null);
-  const upcoming = a.upcoming || [];
-  const history = a.history || [];
+  const { rows: history, error: historyError } = useAssetHistory(a);
+  const loading = history === null;
+  const all = history || [];
+  const now = Date.now();
+  const upcoming = all.filter((w) => !['Completed', 'Cancelled'].includes(w.status) && w.scheduledAt && new Date(w.scheduledAt).getTime() >= now)
+    .sort((x, y) => new Date(x.scheduledAt) - new Date(y.scheduledAt));
+  const completed = all.filter((w) => w.status === 'Completed');
+  const partsUsed = all.flatMap((w) => (w.parts || []).map((p) => ({ ...p, workOrder: w.title, date: woDate(w) })));
   const documents = a.documents || [];
+  const address = buildings.find((b) => b.id === a.buildingId)?.address || '';
 
   return (
     <div className="card" style={{ padding: '18px 16px 16px' }}>
@@ -194,7 +236,10 @@ function AssetDetail({ asset: a, onEdit }) {
               <div className="box-title"><Icon name="shieldLoc" size={20} />Location</div>
               {a.locationImage ? <img className="photo loc-img" src={a.locationImage} alt={a.location} /> : <div className="photo loc-img" />}
               <div><div style={{ fontSize: 14.5 }}>{a.location}</div><div className="muted" style={{ fontSize: 13.5, marginTop: 4 }}>{a.locationDetail}</div></div>
-              <Button variant="ghost" icon="mapPin" onClick={() => toast('Map view is not connected in this demo.', 'error')}>View on Map</Button>
+              {address
+                ? <Button variant="ghost" icon="mapPin" onClick={() => window.open(mapsUrl(address), '_blank', 'noopener,noreferrer')}>View on Map</Button>
+                : <Button variant="ghost" icon="mapPin" disabled title={onEdit ? "Add the building's street address on Locations" : 'No address is set for this building'}>View on Map</Button>}
+              {address && <div className="muted" style={{ fontSize: 13, marginTop: -6 }}>{address}</div>}
               <div className="divider" />
               <div className="box-title" style={{ fontSize: 13.5 }}><Icon name="shieldLoc" size={18} />QR Code</div>
               <div className="qr-row">
@@ -204,53 +249,60 @@ function AssetDetail({ asset: a, onEdit }) {
             </div>
           </div>
 
-          <div className="asset-grid" style={{ marginTop: 14, gridTemplateColumns: '306px minmax(0,1fr)' }}>
+          <div className="asset-grid" style={{ marginTop: 14, gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
             <div className="box">
-              <div className="row between"><div className="box-title"><Icon name="calendar" size={20} />Upcoming Maintenance</div><span className="link" style={{ fontSize: 13.5 }}>View All</span></div>
-              {upcoming.length === 0 ? <p className="muted" style={{ fontSize: 13.5, marginTop: 14 }}>Nothing scheduled.</p> : upcoming.map((u) => (
-                <div key={u.title} className="row gap-12" style={{ alignItems: 'flex-start', marginTop: 16 }}>
+              <div className="box-title"><Icon name="calendar" size={20} />Upcoming Maintenance</div>
+              {loading ? <p className="muted" style={{ fontSize: 13.5, marginTop: 14 }}>Loading…</p> : upcoming.length === 0 ? <p className="muted" style={{ fontSize: 13.5, marginTop: 14 }}>Nothing scheduled.</p> : upcoming.slice(0, 3).map((u) => (
+                <div key={u.id} className="row gap-12" style={{ alignItems: 'flex-start', marginTop: 16 }}>
                   <Icon name="infoCircle" size={16} style={{ color: 'var(--blue)', marginTop: 2 }} />
                   <div className="stack gap-8" style={{ fontSize: 13.5 }}>
-                    <div className="row gap-8"><span style={{ fontWeight: 600 }}>{u.title}</span><Pill tone="purple" size="sm">{u.type}</Pill><Pill tone="blue" size="sm">{u.status}</Pill></div>
-                    <div className="muted" style={{ marginTop: -4 }}>{fmtDate(u.date)}</div>
-                    <div style={{ color: 'var(--text-3)' }}>{u.note}</div>
+                    <div className="row gap-8 wrap"><span style={{ fontWeight: 600 }}>{u.title}</span>{u.trade && <Pill tone="purple" size="sm">{u.trade}</Pill>}<Pill tone="blue" size="sm">{u.status}</Pill></div>
+                    <div className="muted" style={{ marginTop: -4 }}>{fmtServiceWindow(u.scheduledAt, u.durationHours)}</div>
+                    {u.technicianName && <div style={{ color: 'var(--text-3)' }}>{u.technicianName}</div>}
                   </div>
                 </div>
               ))}
             </div>
             <div className="box">
-              <div className="row between"><div className="box-title"><Icon name="fileText" size={20} />Recent Work Orders</div><span className="link" style={{ fontSize: 13.5 }}>View All</span></div>
+              <div className="row between"><div className="box-title"><Icon name="fileText" size={20} />Recent Work Orders</div>{all.length > 4 && <button type="button" className="link" style={{ fontSize: 13.5, background: 'none', border: 0, cursor: 'pointer' }} onClick={() => setTab('wo')}>View All</button>}</div>
               <div style={{ marginTop: 14 }}>
-                {history.length === 0 ? <p className="muted" style={{ fontSize: 13.5 }}>No work orders yet.</p> : history.map((h) => (
-                  <div key={h.id} className="rwo">
-                    <div><div><span className="rwo-id">{h.id}</span><span className="rwo-date">{fmtDate(h.date)}</span></div><div className="rwo-desc">{h.desc}</div></div>
-                    <StatusPill status={h.status} size="sm" />
-                  </div>
-                ))}
+                {loading ? <p className="muted" style={{ fontSize: 13.5 }}>Loading…</p> : all.length === 0 ? <p className="muted" style={{ fontSize: 13.5 }}>No work orders yet.</p> : all.slice(0, 4).map((w) => <WorkOrderRow key={w.id} w={w} />)}
               </div>
             </div>
           </div>
         </>
       )}
 
+      {historyError && tab !== 'overview' && tab !== 'docs' && <div className="form-alert" role="alert" style={{ marginTop: 16 }}>{historyError}</div>}
+
       {tab === 'history' && (
         <div className="stack gap-8" style={{ marginTop: 16 }}>
-          {history.filter((h) => h.status === 'Completed').length === 0
-            ? <EmptyState icon="history" title="No maintenance history" />
-            : history.filter((h) => h.status === 'Completed').map((h) => <div key={h.id} className="note-item"><div className="tl-meta">{fmtDate(h.date)} · {h.id}</div>{h.desc}</div>)}
+          {loading ? <p className="muted">Loading…</p> : completed.length === 0
+            ? <EmptyState icon="history" title="No maintenance history" text="Completed work orders linked to this asset appear here." />
+            : completed.map((w) => (
+              <div key={w.id} className="note-item">
+                <div className="tl-meta">{fmtDate(w.completedAt || woDate(w))} · {w.title}{w.technicianName ? ` · ${w.technicianName}` : ''}</div>
+                <div style={{ whiteSpace: 'pre-wrap' }}>{w.completionNote || w.description || 'Completed.'}</div>
+                {w.parts?.length > 0 && <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>Parts: {w.parts.map((p) => `${p.quantity} ${p.unit} ${p.name}`).join(', ')}</div>}
+              </div>
+            ))}
         </div>
       )}
       {tab === 'wo' && (
         <div style={{ marginTop: 16 }}>
-          {history.length === 0 ? <EmptyState icon="fileText" title="No work orders" /> : history.map((h) => (
-            <div key={h.id} className="rwo" style={{ padding: '10px 0', borderTop: '1px solid var(--line)' }}>
-              <div><div><span className="rwo-id">{h.id}</span><span className="rwo-date">{fmtDate(h.date)}</span></div><div className="rwo-desc">{h.desc}</div></div>
-              <StatusPill status={h.status} size="sm" />
-            </div>
-          ))}
+          {loading ? <p className="muted">Loading…</p> : all.length === 0 ? <EmptyState icon="fileText" title="No work orders" text="Managers and technicians link work orders to this asset." /> : all.map((w) => <WorkOrderRow key={w.id} w={w} bordered />)}
         </div>
       )}
-      {tab === 'parts' && <EmptyState icon="inventory" title="No parts linked" text="Parts / Inventory is planned for a later sprint." />}
+      {tab === 'parts' && (loading ? <p className="muted" style={{ marginTop: 16 }}>Loading…</p> : partsUsed.length === 0
+        ? <EmptyState icon="inventory" title="No parts used yet" text="Parts technicians record on this asset's work orders appear here." />
+        : (
+          <div className="table-wrap" style={{ marginTop: 16 }}>
+            <table className="table">
+              <thead><tr><th>Part</th><th>Qty</th><th>Work order</th><th>Date</th></tr></thead>
+              <tbody>{partsUsed.map((p, i) => <tr key={i}><td><div style={{ fontWeight: 600 }}>{p.name}</div>{p.partNumber && <div className="sub">{p.partNumber}</div>}</td><td>{p.quantity} {p.unit}</td><td>{p.workOrder}</td><td>{fmtDate(p.date)}</td></tr>)}</tbody>
+            </table>
+          </div>
+        ))}
       {tab === 'docs' && (documents.length === 0
         ? <EmptyState icon="fileText" title="No documents" text={onEdit ? 'Use Edit to link manuals, warranty certificates or service reports.' : 'Manuals and warranty documents will appear here.'} />
         : (

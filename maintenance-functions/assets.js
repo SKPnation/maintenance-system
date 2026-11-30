@@ -39,6 +39,28 @@ function normalizeTag(value) {
   return tag;
 }
 
+// Prefix for auto-generated tags, from the equipment type (e.g. HVAC-0001).
+const TAG_PREFIXES = {
+  "HVAC": "HVAC",
+  "Electrical": "ELEC",
+  "Plumbing": "PLMB",
+  "Appliance": "APPL",
+  "IT Equipment": "IT",
+  "Safety": "SAFE",
+  "Structural": "STRC",
+  "Other": "ASSET",
+};
+
+function tagPrefix(type) {
+  if (TAG_PREFIXES[type]) return TAG_PREFIXES[type];
+  const letters = String(type || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
+  return letters || "ASSET";
+}
+
+function formatTag(prefix, number) {
+  return `${prefix}-${String(number).padStart(4, "0")}`;
+}
+
 function date(value, label) {
   if (value == null || value === "") return "";
 
@@ -99,4 +121,4 @@ function validateAssetFields(input) {
   };
 }
 
-module.exports = {ASSET_STATUSES, normalizeTag, validateAssetFields};
+module.exports = {ASSET_STATUSES, formatTag, normalizeTag, tagPrefix, validateAssetFields};

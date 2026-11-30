@@ -15,5 +15,8 @@
 | PB-32 | View maintenance reports for my management role | Done: admin + manager Reports with CSV |
 | PB-33 | Manage system settings | Done: emergency contact, organization name, default job length, checklist rule |
 | PB-34 | Manage role-appropriate account settings | Done: profile, password, Google connection |
+| PB-36 | View available parts and inventory | Done: on-hand, reorder level, storage location, availability filter; stock deducted when parts are recorded |
+| PB-37 | Plan upcoming preventive maintenance for assets | Done: recurring plans per asset, daily job creates work orders ahead of the due date, create-now button |
+| PB-38 | Export the maintenance request queue | Done: CSV of the shown or selected requests in the manager's own queue |
 
 Open refinements noted in the stories (templates, stock rules, retention, export formats, Google domain policy) are not decided yet.

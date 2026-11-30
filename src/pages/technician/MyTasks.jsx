@@ -8,6 +8,7 @@ import { useToast } from '../../context/ToastContext.jsx';
 import { fmtDate, fmtDateTime, fmtHours, fmtLongDay, fmtServiceWindow, hourLabel, sameDay, toDate } from '../../data/format.js';
 import { AssetSelect, ChecklistPanel, PartsPanel } from '../../components/WorkOrderExtras.jsx';
 import { configured } from '../../firebase.js';
+import { fmtDay } from '../../data/plans.js';
 
 const STATUS_FILTERS = ['All Statuses', 'Assigned', 'In Progress', 'Completed'];
 const EV_TONE = { 'In Progress': 'blue', Assigned: 'amber', Completed: 'green' };
@@ -261,6 +262,7 @@ function WorkOrderDetail({ wo, busy, onStatus }) {
             <dt>Service time</dt><dd>{wo.scheduledAt ? fmtServiceWindow(wo.scheduledAt, wo.durationHours) : <span className="muted">Not scheduled yet</span>}</dd>
             <dt>Est. duration</dt><dd>{fmtHours(wo.durationHours)}</dd>
             <dt>Trade</dt><dd>{wo.trade || '-'}</dd>
+            {wo.source === 'preventive' && <><dt>Preventive</dt><dd>Planned maintenance{wo.dueDate ? `, due ${fmtDay(wo.dueDate)}` : ''}</dd></>}
             <dt>Asset</dt><dd><AssetLinkField wo={wo} /></dd>
             <dt>Status updated</dt><dd>{fmtDateTime(wo.statusUpdatedAt || wo.updatedAt)}</dd>
           </dl>

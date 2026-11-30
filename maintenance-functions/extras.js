@@ -56,6 +56,15 @@ function incompleteRequiredSteps(checklist) {
   return (Array.isArray(checklist) ? checklist : []).filter((item) => item.required && !item.done);
 }
 
+function stockNumber(value, label) {
+  if (value === undefined || value === null || value === "") return null;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > 1000000) throw invalid(`${label} must be 0 or more.`);
+  if (Math.round(number * 100) !== number * 100) throw invalid(`${label} can have at most 2 decimal places.`);
+  return number;
+}
+
+// quantityOnHand null means stock isn't tracked for this part (PB-36).
 function validatePart(input) {
   if (!input || typeof input !== "object") throw invalid("Part details are required.");
   const unit = typeof input.unit === "string" && input.unit.trim() ? input.unit.trim().slice(0, 20) : "each";
@@ -68,6 +77,9 @@ function validatePart(input) {
     unit,
     description: typeof input.description === "string" ? input.description.trim().slice(0, 300) : "",
     active: input.active !== false,
+    quantityOnHand: stockNumber(input.quantityOnHand, "Quantity on hand"),
+    reorderLevel: stockNumber(input.reorderLevel, "Reorder level"),
+    storageLocation: typeof input.storageLocation === "string" ? input.storageLocation.trim().slice(0, 120) : "",
   };
 }
 
@@ -100,6 +112,8 @@ const AUDIT_LABELS = {
   saveSupportSettings: "Updated support contact",
   saveSystemSettings: "Updated system settings",
   savePart: "Saved part",
+  saveMaintenancePlan: "Saved maintenance plan",
+  generatePlanWorkOrder: "Created preventive work order",
   submitRequest: "Submitted request",
   updateRequest: "Corrected request",
   rejectRequest: "Rejected request",
@@ -130,6 +144,8 @@ function auditTarget(action, payload, result) {
   if (["saveTrade", "importTrades"].includes(action)) return {type: "trade", id: String(r.id || p.id || "")};
   if (["saveCategory", "importRouting"].includes(action)) return {type: "category", id: String(r.id || p.id || "")};
   if (action === "savePart") return {type: "part", id: String(r.id || p.id || "")};
+  if (action === "saveMaintenancePlan") return {type: "plan", id: String(r.id || p.id || "")};
+  if (action === "generatePlanWorkOrder") return {type: "workOrder", id: String(r.workOrderId || ""), planId: String(p.id || "")};
   if (["saveSupportSettings", "saveSystemSettings"].includes(action)) return {type: "settings", id: action === "saveSupportSettings" ? "support" : "system"};
   return {type: "workOrder", id: String(p.id || r.id || "")};
 }

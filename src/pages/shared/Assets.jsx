@@ -12,6 +12,8 @@ import { configured } from '../../firebase.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { fmtDate, fmtServiceWindow } from '../../data/format.js';
 import { assetScanUrl } from '../../data/assetLinks.js';
+import PlanForm from '../../components/PlanForm.jsx';
+import { describeInterval, fmtDay, planDue } from '../../data/plans.js';
 import { printAssetLabel } from '../../data/printLabel.js';
 
 const PAGE_SIZE = 10;
@@ -172,7 +174,11 @@ function WorkOrderRow({ w, bordered }) {
 }
 
 function AssetDetail({ asset: a, onEdit }) {
-  const { buildings = [] } = useStore();
+  const { buildings = [], maintenancePlans = [] } = useStore();
+  const { user } = useAuth();
+  const canPlan = configured && ['admin', 'manager'].includes(user?.role);
+  const [planning, setPlanning] = useState(null);
+  const assetPlans = maintenancePlans.filter((p) => p.assetId === a.id && p.active !== false);
   const [tab, setTab] = useState('overview');
   const qrRef = useRef(null);
   const { rows: history, error: historyError } = useAssetHistory(a);
@@ -251,8 +257,21 @@ function AssetDetail({ asset: a, onEdit }) {
 
           <div className="asset-grid" style={{ marginTop: 14, gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
             <div className="box">
-              <div className="box-title"><Icon name="calendar" size={20} />Upcoming Maintenance</div>
-              {loading ? <p className="muted" style={{ fontSize: 13.5, marginTop: 14 }}>Loading…</p> : upcoming.length === 0 ? <p className="muted" style={{ fontSize: 13.5, marginTop: 14 }}>Nothing scheduled.</p> : upcoming.slice(0, 3).map((u) => (
+              <div className="row between"><div className="box-title"><Icon name="calendar" size={20} />Upcoming Maintenance</div>{canPlan && <button type="button" className="link" style={{ fontSize: 13.5, background: 'none', border: 0, cursor: 'pointer' }} onClick={() => setPlanning({})}>+ Plan</button>}</div>
+              {assetPlans.map((p) => {
+                const due = planDue(p);
+                return (
+                  <div key={p.id} className="row gap-12" style={{ alignItems: 'flex-start', marginTop: 16 }}>
+                    <Icon name="history" size={16} style={{ color: 'var(--blue)', marginTop: 2 }} />
+                    <div className="stack gap-8" style={{ fontSize: 13.5 }}>
+                      <div className="row gap-8 wrap"><span style={{ fontWeight: 600 }}>{p.title}</span><Pill tone="purple" size="sm">Planned</Pill><Pill tone={due.tone} size="sm">{due.label}</Pill></div>
+                      <div className="muted" style={{ marginTop: -4 }}>{fmtDay(p.nextDue)} · {describeInterval(p.intervalValue, p.intervalUnit).toLowerCase()}</div>
+                      {canPlan && <button type="button" className="link" style={{ fontSize: 13, background: 'none', border: 0, padding: 0, cursor: 'pointer', textAlign: 'left' }} onClick={() => setPlanning(p)}>Edit plan</button>}
+                    </div>
+                  </div>
+                );
+              })}
+              {loading ? <p className="muted" style={{ fontSize: 13.5, marginTop: 14 }}>Loading…</p> : upcoming.length === 0 ? (assetPlans.length ? null : <p className="muted" style={{ fontSize: 13.5, marginTop: 14 }}>Nothing scheduled.</p>) : upcoming.slice(0, 3).map((u) => (
                 <div key={u.id} className="row gap-12" style={{ alignItems: 'flex-start', marginTop: 16 }}>
                   <Icon name="infoCircle" size={16} style={{ color: 'var(--blue)', marginTop: 2 }} />
                   <div className="stack gap-8" style={{ fontSize: 13.5 }}>
@@ -314,6 +333,7 @@ function AssetDetail({ asset: a, onEdit }) {
             ))}
           </div>
         ))}
+      {planning && <PlanForm plan={planning.id ? planning : null} assetId={a.id} onClose={() => setPlanning(null)} />}
     </div>
   );
 }

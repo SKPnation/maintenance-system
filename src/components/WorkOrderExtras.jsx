@@ -4,6 +4,7 @@ import { useStore } from '../context/StoreContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { configured } from '../firebase.js';
 import { fmtDateTime } from '../data/format.js';
+import { fmtQty, isTracked } from '../data/stock.js';
 
 // ---------------------------------------------------------------------------
 // PB-19 / PB-31: choose the asset a work order is for. Assets in the same
@@ -92,6 +93,7 @@ export function PartsPanel({ wo, canEdit }) {
   const [busy, setBusy] = useState(false);
   const used = Array.isArray(wo.parts) ? wo.parts : [];
   const active = parts.filter((p) => p.active !== false);
+  const selectedPart = active.find((p) => p.id === partId);
   const editable = canEdit && configured && wo.status !== 'Cancelled';
   const removable = canEdit && configured && !['Completed', 'Cancelled'].includes(wo.status);
 
@@ -133,9 +135,13 @@ export function PartsPanel({ wo, canEdit }) {
           : (
             <div className="stack gap-8">
               <div className="row gap-8" style={{ alignItems: 'flex-start' }}>
-                <div style={{ flex: 2 }}><Select aria-label="Part" placeholder="Choose a part" options={active.map((p) => ({ value: p.id, label: `${p.name}${p.partNumber ? ` (${p.partNumber})` : ''}` }))} value={partId} onChange={(e) => setPartId(e.target.value)} /></div>
+                <div style={{ flex: 2 }}><Select aria-label="Part" placeholder="Choose a part" options={active.map((p) => ({ value: p.id, label: `${p.name}${p.partNumber ? ` (${p.partNumber})` : ''}${isTracked(p) ? ` · ${fmtQty(p.quantityOnHand)} ${p.unit || 'each'} on hand` : ''}` }))} value={partId} onChange={(e) => setPartId(e.target.value)} /></div>
                 <div style={{ width: 110 }}><Input aria-label="Quantity" type="number" min="0.01" step="any" value={quantity} onChange={(e) => setQuantity(e.target.value)} /></div>
               </div>
+              {selectedPart && isTracked(selectedPart) && Number(quantity) > selectedPart.quantityOnHand && (
+                <p className="field-hint" style={{ color: 'var(--amber-700, #b45309)' }}>Only {fmtQty(selectedPart.quantityOnHand)} {selectedPart.unit || 'each'} in stock. You can still record what you used; an administrator will correct the count.</p>
+              )}
+              {selectedPart?.storageLocation && <p className="field-hint">Stored at {selectedPart.storageLocation}</p>}
               <Field error={error}><Input aria-label="Note (optional)" placeholder="Note (optional)" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
               <Button size="sm" icon="plus" onClick={add} disabled={busy}>{busy ? 'Saving…' : 'Record part'}</Button>
             </div>

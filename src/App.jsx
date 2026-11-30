@@ -13,6 +13,7 @@ import MyTasks from './pages/technician/MyTasks.jsx';
 import Assets from './pages/shared/Assets.jsx';
 import AssetLink from './pages/shared/AssetLink.jsx';
 import Parts from './pages/shared/Parts.jsx';
+import MaintenancePlans from './pages/shared/MaintenancePlans.jsx';
 import Reports from './pages/shared/Reports.jsx';
 import AccountSettings from './pages/shared/AccountSettings.jsx';
 import AuditLogs from './pages/admin/AuditLogs.jsx';
@@ -90,6 +91,7 @@ export default function App() {
         <Route path="work-orders" element={<WorkOrders />} />
         <Route path="calendar" element={<ManagerCalendar />} />
         <Route path="team" element={<Team />} />
+        <Route path="maintenance-plans" element={<MaintenancePlans />} />
         <Route path="reports" element={<Reports />} />
         <Route path="settings" element={<AccountSettings />} />
       </Route>
@@ -113,6 +115,7 @@ export default function App() {
         <Route path="users" element={<UsersRoles />} />
         <Route path="reports" element={<Reports />} />
         <Route path="parts" element={<Parts />} />
+        <Route path="maintenance-plans" element={<MaintenancePlans />} />
         <Route path="account" element={<AccountSettings />} />
         <Route path="categories" element={<Categories />} />
         <Route path="trades" element={<Trades />} />

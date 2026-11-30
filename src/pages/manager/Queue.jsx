@@ -10,7 +10,8 @@ import { useToast } from '../../context/ToastContext.jsx';
 import ReviewHistory from '../../components/ReviewHistory.jsx';
 import { useManagerScope } from '../../data/managerScope.js';
 import { isAwaitingReview, reviewChanges, reviewOutcome, withCurrent } from '../../data/review.js';
-import { fmtDate, fmtDateTime, fmtTime } from '../../data/format.js';
+import { fmtDate, fmtDateTime, fmtTime, requestStatus } from '../../data/format.js';
+import { downloadCsv } from '../../data/csv.js';
 
 const getDate = (value) => value?.toDate?.() || (value?.seconds ? new Date(value.seconds * 1000) : value ? new Date(value) : null);
 const displayDate = (value) => { const d = getDate(value); return d && !Number.isNaN(d.getTime()) ? d.toLocaleString() : 'Not available'; };
@@ -62,15 +63,22 @@ export default function ManagerQueue() {
   const toggleCheck = (id) => setChecked((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
   const allChecked = rows.length > 0 && rows.every((r) => checked.includes(r.id));
 
+  // PB-38: export what's on screen (or just the ticked requests) as CSV.
+  // Limited to this manager's queue; internal review notes aren't included.
   const exportCsv = () => {
-    const header = 'Request,Description,Location,Priority,Safety,Submitted,Status';
-    const lines = rows.map((r) => [r.id, `"${r.description.replace(/"/g, '""')}"`, locationOf(r), r.priority || r.ai?.priority, r.safety || r.ai?.safetyFlag ? 'Yes' : 'No', displayDate(r.submittedAt || r.createdAt), r.status].join(','));
-    const blob = new Blob([[header, ...lines].join('\n')], { type: 'text/csv' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'queue.csv';
-    a.click();
-    toast(`Exported ${rows.length} requests`);
+    const picked = checked.length ? rows.filter((r) => checked.includes(r.id)) : rows;
+    if (!picked.length) { toast('There are no requests to export.', 'error'); return; }
+    const when = (v) => { const d = getDate(v); return d && !Number.isNaN(d.getTime()) ? d.toISOString() : ''; };
+    downloadCsv(`queue-${tab}-${new Date().toISOString().slice(0, 10)}.csv`, [
+      ['Request ID', 'Submitted', 'Requester', 'Location', 'Description', 'Category', 'Priority', 'AI priority', 'Trade', 'Safety flag', 'Queue status', 'Work order', 'Work order status'],
+      ...picked.map((r) => [
+        r.id, when(r.submittedAt || r.createdAt), r.requesterName || '', locationOf(r), r.description || '',
+        r.routedCategory || r.ai?.category || '', r.priority || '', r.ai?.priority || '', r.reviewedTrade || r.ai?.trade || '',
+        (r.safety ?? r.ai?.safetyFlag) ? 'Yes' : 'No', isPending(r) ? 'Pending review' : requestStatus(r.status),
+        r.workOrderId || '', r.workOrderStatus || '',
+      ]),
+    ]);
+    toast(`Exported ${picked.length} request${picked.length === 1 ? '' : 's'}${checked.length ? ' (selected)' : ''}`);
   };
 
   return (
@@ -92,7 +100,7 @@ export default function ManagerQueue() {
             active={tab}
             onChange={setTab}
           />
-          <Button variant="secondary" icon="download" onClick={exportCsv} style={{ marginBottom: 8, fontWeight: 600 }}>Export</Button>
+          <Button variant="secondary" icon="download" onClick={exportCsv} style={{ marginBottom: 8, fontWeight: 600 }} title={checked.length ? 'Export the selected requests' : 'Export the requests shown'}>{checked.length ? `Export ${checked.length} selected` : 'Export CSV'}</Button>
         </div>
 
         <div className="filters">

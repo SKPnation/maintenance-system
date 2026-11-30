@@ -754,3 +754,78 @@ test("users update their own profile but not their role", async () => {
   await rejects(call("tech", "updateMyProfile", {name: "", phone: ""}), "invalid-argument");
   await rejects(call("tech", "updateMyProfile", {name: "J", phone: "call me"}), "invalid-argument");
 });
+
+// ---------------- PB-36 inventory ----------------
+
+test("recording parts takes them out of stock and removing puts them back", async () => {
+  const {id: partId} = await call("admin", "savePart", {name: "Filter", quantityOnHand: 10, reorderLevel: 4, storageLocation: "Store B"});
+  const {id: untracked} = await call("admin", "savePart", {name: "Rag"});
+  assert.equal(db.read(`parts/${untracked}`).quantityOnHand, null);
+  await rejects(call("admin", "savePart", {name: "Bad", quantityOnHand: -1}), "invalid-argument");
+
+  await call("tech", "addWorkOrderPart", {id: "wo1", partId, quantity: 3});
+  await call("tech", "addWorkOrderPart", {id: "wo1", partId: untracked, quantity: 1});
+  assert.equal(db.read(`parts/${partId}`).quantityOnHand, 7);
+  const [entry, rag] = db.read("workOrders/wo1").parts;
+  assert.equal(entry.stockDeducted, true);
+  assert.equal(rag.stockDeducted, false);
+
+  await call("tech", "removeWorkOrderPart", {id: "wo1", entryId: entry.id});
+  assert.equal(db.read(`parts/${partId}`).quantityOnHand, 10);
+  await call("tech", "removeWorkOrderPart", {id: "wo1", entryId: rag.id});
+  assert.equal(db.read(`parts/${untracked}`).quantityOnHand, null);
+});
+
+// ---------------- PB-37 preventive maintenance ----------------
+
+const plansLib = require("../plans");
+
+test("plan dates repeat and skip missed occurrences", () => {
+  assert.equal(plansLib.addInterval("2026-01-31", 1, "months"), "2026-02-28");
+  assert.equal(plansLib.addInterval("2026-12-30", 2, "weeks"), "2027-01-13");
+  assert.equal(plansLib.addInterval("2028-02-29", 1, "years"), "2029-02-28");
+  assert.equal(plansLib.nextDueAfter({nextDue: "2026-01-01", intervalValue: 1, intervalUnit: "months"}, "2026-04-15"), "2026-05-01");
+  assert.equal(plansLib.createOn({nextDue: "2026-03-10", leadDays: 7}), "2026-03-03");
+});
+
+const planInput = (overrides = {}) => ({assetId: "hvac-0001", title: "Replace filter", intervalValue: 3, intervalUnit: "months", nextDue: "2026-12-10", leadDays: 7, priority: "Medium", trade: "HVAC Technician", checklist: [{text: "Replace filter"}], ...overrides});
+
+test("managers plan maintenance for their own categories' assets", async () => {
+  db.seed("assets/HVAC-0001", {tag: "HVAC-0001", name: "Rooftop unit", category: "HVAC", buildingId: "b1", location: "Building A"});
+  const {id} = await call("mgr", "saveMaintenancePlan", planInput());
+  const plan = db.read(`maintenancePlans/${id}`);
+  assert.equal(plan.assetTag, "HVAC-0001");
+  assert.equal(plan.checklist[0].done, undefined);
+  await rejects(call("mgrOther", "saveMaintenancePlan", planInput()), "permission-denied");
+  await rejects(call("tech", "saveMaintenancePlan", planInput()), "permission-denied");
+  await rejects(call("mgr", "saveMaintenancePlan", planInput({intervalValue: 0})), "invalid-argument");
+  await rejects(call("mgr", "saveMaintenancePlan", planInput({nextDue: "2026-02-30"})), "invalid-argument");
+  await call("admin", "saveMaintenancePlan", {...planInput({title: "Quarterly filter"}), id});
+  assert.equal(db.read(`maintenancePlans/${id}`).title, "Quarterly filter");
+});
+
+test("plans create work orders on demand and from the daily job", async () => {
+  db.seed("assets/HVAC-0001", {tag: "HVAC-0001", name: "Rooftop unit", category: "HVAC", buildingId: "b1", location: "Building A"});
+  const {id} = await call("mgr", "saveMaintenancePlan", planInput({nextDue: "2026-12-10"}));
+
+  const {workOrderId, dueDate} = await call("mgr", "generatePlanWorkOrder", {id});
+  const wo = db.read(`workOrders/${workOrderId}`);
+  assert.equal(dueDate, "2026-12-10");
+  assert.equal(wo.source, "preventive");
+  assert.equal(wo.status, "Unassigned");
+  assert.equal(wo.assetId, "HVAC-0001");
+  assert.equal(wo.checklist[0].done, false);
+  assert.equal(db.read(`maintenancePlans/${id}`).nextDue, "2027-03-10");
+  await rejects(call("mgrOther", "generatePlanWorkOrder", {id}), "permission-denied");
+
+  // Daily job: nothing until the lead time is reached, then one work order.
+  const {_runPreventiveMaintenance: run} = require("../index");
+  assert.equal((await run("2027-03-02")).length, 0);
+  assert.equal((await run("2027-03-03")).length, 1);
+  assert.equal(db.read(`maintenancePlans/${id}`).nextDue, "2027-06-10");
+  assert.equal((await run("2027-03-04")).length, 0);
+
+  await call("mgr", "saveMaintenancePlan", {...planInput(), id, active: false});
+  await rejects(call("mgr", "generatePlanWorkOrder", {id}), "failed-precondition");
+  assert.equal((await run("2027-12-31")).length, 0);
+});

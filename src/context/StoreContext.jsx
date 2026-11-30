@@ -201,7 +201,8 @@ export function StoreProvider({ children }) {
     managers: [],
     assets: [],
     trades: [],
-    parts: []
+    parts: [],
+    maintenancePlans: []
   });
 
   // settings/routing exists once an admin has set up routing (PB-13);
@@ -250,7 +251,8 @@ export function StoreProvider({ children }) {
         managers: [],
         assets: [],
         trades: [],
-        parts: []
+        parts: [],
+        maintenancePlans: []
       });
 
       return;
@@ -331,7 +333,7 @@ export function StoreProvider({ children }) {
       ],
 
       ...(user.role !== 'requester'
-        ? [['assets', collection(db, 'assets')], ['parts', collection(db, 'parts')]]
+        ? [['assets', collection(db, 'assets')], ['parts', collection(db, 'parts')], ['maintenancePlans', collection(db, 'maintenancePlans')]]
         : []),
 
       ...(user.role === 'admin'
@@ -663,6 +665,15 @@ export function StoreProvider({ children }) {
       return api('removeWorkOrderPart', { id, entryId });
     },
 
+    // PB-37: preventive maintenance plans.
+    saveMaintenancePlan(plan) {
+      return api('saveMaintenancePlan', plan);
+    },
+
+    generatePlanWorkOrder(id) {
+      return api('generatePlanWorkOrder', { id });
+    },
+
     // PB-33 / PB-34
     saveSystemSettings(values) {
       return api('saveSystemSettings', values);
@@ -966,6 +977,7 @@ export function StoreProvider({ children }) {
               buildings: remote.buildings,
               assets: remote.assets,
               parts: [...remote.parts].sort((a, b) => String(a.name).localeCompare(String(b.name))),
+              maintenancePlans: [...remote.maintenancePlans].sort((a, b) => String(a.nextDue).localeCompare(String(b.nextDue))),
               managers: remote.managers
             }
           : { managers: [] }),

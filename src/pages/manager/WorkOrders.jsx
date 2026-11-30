@@ -6,6 +6,7 @@ import { useStore } from '../../context/StoreContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { fmtServiceWindow } from '../../data/format.js';
 import { useManagerScope } from '../../data/managerScope.js';
+import { fmtDay } from '../../data/plans.js';
 import { hasTrade, technicianTrades } from '../../data/trades.js';
 import { AssetSelect, ChecklistEditor, cleanChecklist, PartsPanel } from '../../components/WorkOrderExtras.jsx';
 
@@ -59,7 +60,7 @@ export default function WorkOrders() {
                   const closed = CLOSED.includes(w.status);
                   return (
                     <tr key={w.id}>
-                      <td style={{ maxWidth: 300 }}><div style={{ fontWeight: 600 }}>{w.title || 'Maintenance work order'}</div><div className="sub">{[w.location, w.assetTag && `Asset ${w.assetTag}`, w.checklist?.length && `Checklist ${w.checklist.filter((i) => i.done).length}/${w.checklist.length}`].filter(Boolean).join(' · ')}</div></td>
+                      <td style={{ maxWidth: 300 }}><div style={{ fontWeight: 600 }}>{w.title || 'Maintenance work order'}</div><div className="sub">{[w.source === 'preventive' && `Preventive${w.dueDate ? ` · due ${fmtDay(w.dueDate)}` : ''}`, w.location, w.assetTag && `Asset ${w.assetTag}`, w.checklist?.length && `Checklist ${w.checklist.filter((i) => i.done).length}/${w.checklist.length}`].filter(Boolean).join(' · ')}</div></td>
                       <td style={{ whiteSpace: 'nowrap' }}>{w.category || '—'}</td>
                       <td><PriorityPill priority={w.priority} size="sm" /></td>
                       <td><StatusPill status={w.status} size="sm" /></td>

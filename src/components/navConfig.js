@@ -23,6 +23,7 @@ export const NAV = {
         { label: 'AI Triage & Review', to: '/manager/triage', icon: 'fileText' },
         { label: 'Work Orders', to: '/manager/work-orders', icon: 'fileText' },
         { label: 'Calendar', to: '/manager/calendar', icon: 'calendar' },
+        { label: 'Maintenance Plans', to: '/manager/maintenance-plans', icon: 'history' },
       ] },
       { label: 'Resources', items: [
         { label: 'Technicians / Team', to: '/manager/team', icon: 'users' },
@@ -63,6 +64,7 @@ export const NAV = {
         { label: 'Locations', to: '/admin/locations', icon: 'mapPin' },
         { label: 'Assets', to: '/admin/assets', icon: 'box' },
         { label: 'Parts', to: '/admin/parts', icon: 'inventory' },
+        { label: 'Maintenance Plans', to: '/admin/maintenance-plans', icon: 'history' },
       ] },
       { label: 'System', items: [
         { label: 'System Settings', to: '/admin/system-settings', icon: 'settings' },

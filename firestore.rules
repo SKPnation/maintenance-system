@@ -193,6 +193,17 @@ service cloud.firestore {
     }
 
     // -----------------------------------------
+    // PREVENTIVE MAINTENANCE PLANS (PB-37)
+    // -----------------------------------------
+
+    match /maintenancePlans/{planId} {
+
+      // Staff (not requesters) can view plans; changes go through Cloud Functions.
+      allow get, list: if isActiveUser() && !isRequester();
+      allow create, update, delete: if false;
+    }
+
+    // -----------------------------------------
     // AUDIT LOG (PB-25)
     // -----------------------------------------
 

@@ -5,6 +5,7 @@
 
 const {onCall, HttpsError} = require("firebase-functions/v2/https");
 const {onDocumentCreated} = require("firebase-functions/v2/firestore");
+const {onSchedule} = require("firebase-functions/v2/scheduler");
 const {defineSecret} = require("firebase-functions/params");
 const {initializeApp} = require("firebase-admin/app");
 const {getAuth} = require("firebase-admin/auth");
@@ -16,6 +17,7 @@ const routing = require("./routing");
 const assets = require("./assets");
 const tradeRules = require("./trades");
 const extras = require("./extras");
+const plans = require("./plans");
 
 initializeApp();
 
@@ -2265,6 +2267,13 @@ async function addWorkOrderPart(payload, request) {
     const parts = Array.isArray(workOrder.parts) ? workOrder.parts : [];
     if (parts.length >= extras.MAX_PARTS_PER_ORDER) throw new HttpsError("failed-precondition", `A work order can list up to ${extras.MAX_PARTS_PER_ORDER} parts.`);
 
+    // PB-36: parts with tracked stock go down by what was used. Stock can go
+    // below zero (the part was physically used); admins correct the count.
+    const tracked = typeof part.get("quantityOnHand") === "number";
+    if (tracked) {
+      transaction.update(partRef, {quantityOnHand: FieldValue.increment(-quantity), updatedAt: FieldValue.serverTimestamp()});
+    }
+
     transaction.update(ref, {
       parts: [...parts, {
         id: entryId,
@@ -2274,6 +2283,7 @@ async function addWorkOrderPart(payload, request) {
         unit: part.get("unit") || "each",
         quantity,
         note,
+        stockDeducted: tracked,
         by: technician.uid,
         byName: technician.name || "",
         at: new Date().toISOString(),
@@ -2299,9 +2309,18 @@ async function removeWorkOrderPart(payload, request) {
     if (CLOSED_STATUSES.includes(workOrder.status)) throw new HttpsError("failed-precondition", `Parts can't be removed once the work order is ${workOrder.status.toLowerCase()}.`);
 
     const parts = Array.isArray(workOrder.parts) ? workOrder.parts : [];
-    if (!parts.some((part) => part.id === entryId)) throw new HttpsError("not-found", "That part entry wasn't found.");
+    const entry = parts.find((part) => part.id === entryId);
+    if (!entry) throw new HttpsError("not-found", "That part entry wasn't found.");
 
-    transaction.update(ref, {parts: parts.filter((part) => part.id !== entryId), updatedAt: FieldValue.serverTimestamp()});
+    // Put back stock that was taken when the entry was recorded.
+    const partRef = entry.stockDeducted && entry.partId ? db.collection("parts").doc(entry.partId) : null;
+    const part = partRef ? await transaction.get(partRef) : null;
+
+    transaction.update(ref, {parts: parts.filter((p) => p.id !== entryId), updatedAt: FieldValue.serverTimestamp()});
+
+    if (part && part.exists && typeof part.get("quantityOnHand") === "number") {
+      transaction.update(partRef, {quantityOnHand: FieldValue.increment(entry.quantity), updatedAt: FieldValue.serverTimestamp()});
+    }
   });
 
   return {success: true, id, entryId};
@@ -2353,6 +2372,7 @@ async function writeAuditLog(action, payload, result, request) {
       targetType: target.type,
       targetId: target.type === "user" && !target.id ? uid : target.id,
       ...(target.requestId ? {requestId: target.requestId} : {}),
+      ...(target.planId ? {planId: target.planId} : {}),
       details: extras.auditDetails(payload),
       at: FieldValue.serverTimestamp(),
     });
@@ -2361,6 +2381,190 @@ async function writeAuditLog(action, payload, result, request) {
     console.error(`Audit log failed for ${action}:`, error);
   }
 }
+
+
+// ============================================================
+// PREVENTIVE MAINTENANCE PLANS (PB-37)
+// ============================================================
+
+const PLAN_TIME_ZONE = process.env.SCHEDULE_TIME_ZONE || "America/Chicago";
+
+// Who receives work for a category: the routed manager, or before routing is
+// set up, the manager whose own category matches.
+async function categoryOwner(category) {
+  const {configured, categories} = await loadRouting();
+  const match = categories.find((c) => routing.normalize(c.name) === routing.normalize(category));
+  return {configured, managerId: (match && match.managerId) || ""};
+}
+
+function managesPlan(user, plan, owner) {
+  if (user.role === "admin") return true;
+  if (user.role !== "manager") return false;
+  return owner.configured ? owner.managerId === user.uid : routing.normalize(user.category || "") === routing.normalize(plan.category || "");
+}
+
+async function saveMaintenancePlan(payload, request) {
+  const user = await getActiveUser(request);
+  if (!["admin", "manager"].includes(user.role)) throw new HttpsError("permission-denied", "Only category managers and administrators can plan maintenance.");
+
+  const fields = plans.validatePlanFields(payload);
+  const [levels, trades] = await Promise.all([loadPriorityLevels(), loadTrades()]);
+  const priority = priorities.validatePriorityName(nonemptyString(payload.priority, "priority", 40), levels);
+  const trade = tradeRules.requireActiveTrade(nonemptyString(payload.trade, "trade", 100), trades);
+  const id = payload.id ? nonemptyString(payload.id, "plan ID", 128) : "";
+  const ref = id ? db.collection("maintenancePlans").doc(id) : db.collection("maintenancePlans").doc();
+
+  const existing = id ? await ref.get() : null;
+  if (id && !existing.exists) throw new HttpsError("not-found", "Maintenance plan not found.");
+
+  // The asset can't change once a plan exists; its history belongs to that asset.
+  const assetId = id ? existing.get("assetId") : nonemptyString(payload.assetId, "asset", 64).toUpperCase();
+  const asset = await db.collection("assets").doc(assetId).get();
+  if (!asset.exists) throw new HttpsError("not-found", `Asset ${assetId} wasn't found.`);
+
+  const category = asset.get("category") || DEFAULT_CATEGORY;
+  const owner = await categoryOwner(category);
+  if (!managesPlan(user, {category}, owner)) throw new HttpsError("permission-denied", `You don't manage ${category}, so you can't plan maintenance for ${assetId}.`);
+
+  const checklist = extras.validateChecklist(Array.isArray(payload.checklist) ? payload.checklist : [], id ? existing.get("checklist") : [])
+      .map(({id: stepId, text, required}) => ({id: stepId, text, required}));
+  const now = FieldValue.serverTimestamp();
+
+  const data = {
+    ...fields,
+    priority,
+    trade,
+    checklist,
+    assetId,
+    assetTag: asset.get("tag") || assetId,
+    assetName: asset.get("name") || "",
+    category,
+    managerId: owner.managerId,
+    updatedBy: user.uid,
+    updatedAt: now,
+  };
+
+  if (id) await ref.update(data);
+  else await ref.create({...data, createdBy: user.uid, createdAt: now, lastWorkOrderId: "", lastGeneratedAt: null});
+
+  return {success: true, id: ref.id};
+}
+
+// Creates the work order for a plan's current due date and moves the plan on.
+async function createPlanWorkOrder(planRef, actorId, today) {
+  const workOrderRef = db.collection("workOrders").doc();
+  const owner = await categoryOwner((await planRef.get()).get("category") || DEFAULT_CATEGORY);
+
+  return db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(planRef);
+    if (!snapshot.exists) throw new HttpsError("not-found", "Maintenance plan not found.");
+    const plan = snapshot.data();
+    const asset = await transaction.get(db.collection("assets").doc(plan.assetId));
+    const now = FieldValue.serverTimestamp();
+    const dueDate = plan.nextDue;
+
+    transaction.create(workOrderRef, {
+      source: "preventive",
+      planId: planRef.id,
+      requestId: "",
+      title: plan.title,
+      fullTitle: plan.title,
+      description: plan.description || `${plans.describeInterval(plan.intervalValue, plan.intervalUnit)} preventive maintenance for ${plan.assetTag}.`,
+      category: plan.category,
+      ...(owner.configured ? {managerId: owner.managerId} : {}),
+      trade: plan.trade,
+      priority: plan.priority,
+      safety: false,
+      assetId: plan.assetId,
+      assetTag: plan.assetTag,
+      assetName: plan.assetName,
+      buildingId: asset.exists ? asset.get("buildingId") || "" : "",
+      roomId: asset.exists ? asset.get("roomId") || "" : "",
+      location: asset.exists ? asset.get("location") || "" : "",
+      dueDate,
+      technicianId: "",
+      scheduledAt: null,
+      scheduledEnd: null,
+      durationHours: plan.durationHours || null,
+      status: "Unassigned",
+      statusUpdatedAt: now,
+      notes: [],
+      checklist: (plan.checklist || []).map((step) => ({...step, done: false, doneBy: "", doneByName: "", doneAt: null})),
+      parts: [],
+      createdBy: actorId,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    transaction.update(planRef, {
+      nextDue: plans.nextDueAfter(plan, today),
+      lastDueDate: dueDate,
+      lastWorkOrderId: workOrderRef.id,
+      lastGeneratedAt: now,
+      updatedAt: now,
+    });
+
+    return {workOrderId: workOrderRef.id, dueDate};
+  });
+}
+
+async function generatePlanWorkOrder(payload, request) {
+  const user = await getActiveUser(request);
+  const id = nonemptyString(payload.id, "plan ID", 128);
+  const ref = db.collection("maintenancePlans").doc(id);
+  const snapshot = await ref.get();
+  if (!snapshot.exists) throw new HttpsError("not-found", "Maintenance plan not found.");
+
+  const plan = snapshot.data();
+  if (!managesPlan(user, plan, await categoryOwner(plan.category))) throw new HttpsError("permission-denied", `You don't manage ${plan.category}.`);
+  if (plan.active === false) throw new HttpsError("failed-precondition", "This plan is paused. Resume it first.");
+
+  const result = await createPlanWorkOrder(ref, user.uid, plans.todayIn(PLAN_TIME_ZONE));
+  return {success: true, ...result};
+}
+
+// Daily job: create work orders for active plans whose creation day has come.
+async function runPreventiveMaintenance(today = plans.todayIn(PLAN_TIME_ZONE)) {
+  const due = await db.collection("maintenancePlans").where("active", "==", true).get();
+  const created = [];
+
+  for (const doc of due.docs) {
+    const plan = doc.data();
+    if (!plans.validDate(plan.nextDue) || plans.createOn(plan) > today) continue;
+
+    try {
+      const result = await createPlanWorkOrder(doc.ref, "scheduler", today);
+      created.push(result.workOrderId);
+      await db.collection("auditLogs").add({
+        action: "generatePlanWorkOrder",
+        label: "Created preventive work order",
+        actorId: "scheduler",
+        actorName: "Scheduler",
+        actorRole: "system",
+        targetType: "workOrder",
+        targetId: result.workOrderId,
+        planId: doc.id,
+        details: {dueDate: result.dueDate, assetId: plan.assetId},
+        at: FieldValue.serverTimestamp(),
+      });
+    } catch (error) {
+      console.error(`Preventive work order failed for plan ${doc.id}:`, error);
+    }
+  }
+
+  return created;
+}
+
+exports.generatePreventiveWorkOrders = onSchedule(
+    {schedule: "every day 05:30", timeZone: PLAN_TIME_ZONE, region: "us-central1"},
+    async () => {
+      const created = await runPreventiveMaintenance();
+      console.log(`Preventive maintenance: created ${created.length} work order(s).`);
+    },
+);
+
+// Exposed for tests.
+exports._runPreventiveMaintenance = runPreventiveMaintenance;
 
 // ============================================================
 // MAIN FIREBASE CALLABLE API
@@ -2488,6 +2692,12 @@ async function dispatch(action, payload, request) {
 
     case "removeWorkOrderPart":
       return await removeWorkOrderPart(payload, request);
+
+    case "saveMaintenancePlan":
+      return await saveMaintenancePlan(payload, request);
+
+    case "generatePlanWorkOrder":
+      return await generatePlanWorkOrder(payload, request);
 
     case "updateMyProfile":
       return await updateMyProfile(payload, request);
